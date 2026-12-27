@@ -1,0 +1,54 @@
+# Gecret
+
+An anonymous-message inbox PWA. Several "owners" (e.g. a college Instagram
+page admin, and the developer for G-Chat feedback) each have their own inbox
+and a public link /to/<handle>. Anyone can send an anonymous message with no
+login. Built by a student for GEC Palakkad (Kerala). Users are students on
+phones, mostly Android, often opening links inside Instagram's in-app browser.
+Messages are English, Manglish and Malayalam script.
+
+## Privacy rules (never break these)
+1. Never store or log sender identity: no IP, user agent, cookies, sessions
+   or device info on public endpoints. No console.log of requests or bodies.
+2. Messages are end-to-end encrypted in the sender's browser to the owner's
+   public key. The server stores ciphertext only. Private keys never leave
+   the owner's device and are never sent to the server.
+3. Owner accounts have no email, phone or personal data: a handle and a key
+   only. The page admin must stay anonymous, even to the developer.
+4. Store only the day (YYYY-MM-DD), never exact timestamps, on submissions.
+5. Retention: submissions older than 30 days are deleted.
+6. No third-party scripts, fonts or analytics except Cloudflare Turnstile.
+   Strict CSP. Referrer-Policy: no-referrer.
+7. Use WebCrypto only. Never invent crypto. Never log or print secrets.
+
+## Stack and constraints
+- React + Vite frontend served as static assets by a single Cloudflare Worker,
+  which also serves the /api routes and runs a daily cron trigger for cleanup.
+  Cloudflare D1 (SQLite) and Turnstile. Free tiers only, free *.workers.dev
+  address, no custom domain.
+- Worker name: gecret. Account subdomain: gecapps
+  (live URL: gecret.gecapps.workers.dev).
+- D1 database already created: name gecret-db, id
+  206f88da-992d-42f4-9922-00d1fb8b1a1e. Use the binding name DB.
+- Turnstile widget already created. Secrets (TURNSTILE_SECRET,
+  RATE_LIMIT_SECRET) are set with wrangler, never committed.
+- Disable request logging: observability.enabled = false.
+- Keep dependencies and bundle size small; justify any new dependency.
+- Style: G-Chat theme (dark, mobile-first).
+
+## Decided
+- No categories. No profanity filter (owners review everything by hand).
+- Owners are invite-only; no public signup.
+- Owner login is a key, plus a recovery code shown once at setup.
+- The sent screen links to G-Chat with ?ref=gecret.
+
+## Roadmap
+1. Sending side (public form, crypto, submit endpoint, rate limits)
+2. Owner side (invites, setup, login, inbox with decryption)
+3. PWA install, web push alerts, daily cleanup, story-card export
+
+## Working agreements
+- Run build and tests before saying a task is done, and summarize changes.
+- Ask before deviating from these rules or the task.
+- Flag anything security-relevant you're unsure about rather than guessing.
+- Never commit real secrets. Use env vars and document them in the README.
