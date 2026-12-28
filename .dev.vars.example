@@ -1,0 +1,7 @@
+# Copy to .dev.vars for local development (`wrangler dev` reads it automatically).
+# These are Cloudflare's official Turnstile TEST keys: they only accept dummy tokens
+# from the test sitekeys and must never be used in production.
+# Production values are set with `wrangler secret put TURNSTILE_SECRET` and
+# `wrangler secret put RATE_LIMIT_SECRET` (see README).
+TURNSTILE_SECRET=1x0000000000000000000000000000000AA
+RATE_LIMIT_SECRET=dev-only-rate-limit-secret-change-me-before-deploying

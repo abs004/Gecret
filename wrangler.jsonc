@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gecret",
+  "main": "worker/index.js",
+  // Newest compatibility date supported by the pinned workerd (wrangler 4.172.0).
+  "compatibility_date": "2026-12-21",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // Static assets + SPA fallback for /to/<handle> are served without invoking the Worker.
+    // Only /api/* runs the Worker script first. /__scheduled is a dev-only path exposed by
+    // `wrangler dev --test-scheduled`; routing it here lets local cron tests reach the Worker
+    // instead of being swallowed by the SPA fallback.
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/__scheduled"]
+  },
+  // Request logging must stay off: request details are never recorded.
+  "observability": {
+    "enabled": false
+  },
+  // 21:30 UTC = 03:00 IST. Deletes submissions older than 30 days and expired rate-limit buckets.
+  "triggers": {
+    "crons": ["30 21 * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gecret-db",
+      "database_id": "206f88da-992d-42f4-9922-00d1fb8b1a1e",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

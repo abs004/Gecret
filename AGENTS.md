@@ -40,7 +40,7 @@ Messages are English, Manglish and Malayalam script.
 - No categories. No profanity filter (owners review everything by hand).
 - Owners are invite-only; no public signup.
 - Owner login is a key, plus a recovery code shown once at setup.
-- The sent screen links to G-Chat with ?ref=gecret.
+- The sent screen links to G-Chat with ?ref=gecret as a subtle, low-contrast text link (not a button).
 
 ## Roadmap
 1. Sending side (public form, crypto, submit endpoint, rate limits)
