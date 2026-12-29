@@ -1,11 +1,11 @@
 :root {
   color-scheme: dark;
   --bg: #090b0f;
-  --card: #11161d;
+  --card: rgba(17, 22, 29, 0.85);
   --card-2: #0c1016;
   --border: #1f2937;
   --text: #e6edf5;
-  --muted: #8b98a9;
+  --muted: #94a1b2;
   --accent: #02dd82;
   --accent-ink: #04211d;
   --accent-soft: rgba(2, 221, 130, 0.12);
@@ -38,11 +38,41 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+.live-background {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(900px 520px at 50% -10%, rgba(2, 221, 130, 0.07), transparent 62%),
+    var(--bg);
+}
+
+.live-background__canvas {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 600ms ease;
+}
+
+.live-background__canvas.is-visible {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-background__canvas {
+    transition: none;
+  }
+}
+
 #root {
   min-height: 100dvh;
 }
 
 .page {
+  position: relative;
+  z-index: 1;
   min-height: 100dvh;
   max-width: 480px;
   margin: 0 auto;
@@ -60,18 +90,20 @@ body {
 
 .brand {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: 0.02em;
+  line-height: 1.1;
 }
 
 .brand-logo {
-  width: 30px;
-  height: 30px;
+  width: 72px;
+  height: 72px;
   flex: none;
-  border-radius: 7px;
+  border-radius: 16px;
   display: block;
 }
 
@@ -147,7 +179,8 @@ body {
 }
 
 .textarea::placeholder {
-  color: #5f6c7d;
+  color: var(--muted);
+  opacity: 1;
 }
 
 .textarea:focus {
@@ -392,7 +425,8 @@ body {
   padding-bottom: 4px;
   text-align: center;
   font-size: 12px;
-  color: #5c6878;
+  color: var(--muted);
+  text-shadow: 0 1px 2px rgba(9, 11, 15, 0.9);
 }
 
 .sr-only {

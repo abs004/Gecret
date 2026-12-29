@@ -21,6 +21,33 @@ A single Cloudflare Worker named `gecret` (`worker/index.js`):
 - `observability.enabled` is `false` and the code never calls `console.*`, so request
   details are not logged.
 
+## Animated background
+
+`src/components/LiveBackground.jsx` is mounted once at the app root (`src/main.jsx`)
+and fills a fixed, pointer-events-none layer behind the app. The React Bits
+`MicroSlats` component (`src/components/MicroSlats.jsx`, using `ogl`) is lazy-loaded
+in its own chunk after first paint (`requestIdleCallback`, with a `setTimeout`
+fallback), then fades in over 600 ms. It makes no network requests and needs no CSP
+changes.
+
+A static CSS background (dark `--bg` base with a very subtle accent-tinted gradient)
+is always rendered underneath and is the permanent fallback. `MicroSlats` is not
+mounted at all when:
+
+- `prefers-reduced-motion: reduce` is set,
+- `navigator.connection.saveData` is true,
+- WebGL2 is unavailable, or
+- `navigator.hardwareConcurrency <= 2`.
+
+On touch / coarse-pointer devices it pauses after the 1.2 s intro; on fine-pointer
+devices it keeps animating. Pointer/touch input interacts with the slats on all
+devices. It also pauses while the document is hidden. Slat colors are derived at
+runtime from the `--accent` and `--bg` CSS variables.
+
+To turn the animated background off, set `BACKGROUND_ENABLED = false` in
+`src/components/LiveBackground.jsx` and rebuild (`npm run build`); the static
+background remains.
+
 ## Privacy and security model
 
 - **No sender identity is stored or logged.** `submissions` has no IP, user agent,

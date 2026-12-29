@@ -16,6 +16,7 @@
     "owner:dev": "node scripts/create-dev-owner.mjs"
   },
   "dependencies": {
+    "ogl": "^1.0.11",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
