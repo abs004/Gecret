@@ -1,12 +1,17 @@
 /**
- * Gecret Worker — sending-side API + scheduled cleanup.
+ * Gecret Worker — sending, owner setup/recovery/inbox API + scheduled cleanup.
  *
  * Privacy rules enforced here:
  * - Nothing is ever logged (no console.* calls, no request/bodies/IPs/tokens).
- * - No cookies, sessions, Authorization headers or user agents are read or stored.
+ * - No cookies, sessions or user agents are read or stored. The Authorization header
+ *   is read only on /api/inbox routes to verify the owner login key (hashed with
+ *   SHA-256 and compared in constant time); it is never logged or stored.
+ * - /api/setup accepts only an invite code, profile fields, the public key and the
+ *   login-key hash; private keys and recovery codes never reach the server.
+ * - Invites store only a SHA-256 hash of the single-use code.
  * - /api/submit stores ciphertext, a UTC day (YYYY-MM-DD) and nothing about the sender.
- * - The sender IP is read from CF-Connecting-IP for one purpose only: as an input to
- *   HMAC-SHA256(RATE_LIMIT_SECRET, ...) which produces opaque bucket keys. The raw IP
+ * - Client IPs are read from CF-Connecting-IP for one purpose only: as inputs to
+ *   HMAC-SHA256(RATE_LIMIT_SECRET, ...) which produce opaque bucket keys. The raw IP
  *   never leaves memory and is never stored or logged.
  *
  * Routing: wrangler.jsonc sets assets.run_worker_first to ["/api/*"], so static assets
@@ -20,11 +25,21 @@ const GCM_TAG_BYTES = 16;
 // Keep in sync with src/lib/crypto.js: padded plaintext buckets, plus the GCM tag.
 const CIPHERTEXT_BYTES = [256, 512, 1024, 2048].map((size) => size + GCM_TAG_BYTES);
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
+const INVITE_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const LOGIN_KEY_HASH_RE = /^[0-9a-f]{64}$/;
+const INVITE_TTL_DAYS = 7;
+const SUBMISSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const INBOX_CURSOR_RE =
+  /^(\d{4}-\d{2}-\d{2}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+const INBOX_DEFAULT_LIMIT = 20;
+const INBOX_MAX_LIMIT = 50;
+const DUMMY_LOGIN_KEY_HASH = "0".repeat(64);
 const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 // Rate limits — single source of truth (documented in README "API" section).
 export const RATE_LIMITS = Object.freeze({
   perSenderPerDay: 30, // per (sender IP, owner) HMAC bucket, per UTC day
   perOwnerPerHour: 200, // per owner across all senders, per UTC hour
+  failedLoginsPerHour: 10, // per IP HMAC bucket, per UTC hour
 });
 const RETENTION_DAYS = 30;
 const DAY_MS = 86_400_000;
@@ -95,6 +110,63 @@ export function parseSubmitPayload(data) {
   return { handle, ephemeral_pub, iv, ciphertext };
 }
 
+// Do not just check the length/prefix: make sure WebCrypto accepts it as a P-256 point.
+async function isValidOwnerPublicKey(value) {
+  const bytes = decodeBase64(value);
+  if (!bytes || bytes.length !== EPHEMERAL_PUB_BYTES || bytes[0] !== 0x04) return false;
+  try {
+    await crypto.subtle.importKey(
+      "raw",
+      bytes,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      [],
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validate a setup body. Only the public key and login-key hash are accepted: the
+ * private key and recovery code never leave the owner's browser.
+ */
+export async function parseSetupPayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { invite_code, handle, display_name, blurb = "", public_key, login_key_hash } = data;
+  if (typeof invite_code !== "string" || !INVITE_CODE_RE.test(invite_code)) return null;
+  if (typeof handle !== "string" || !HANDLE_RE.test(handle)) return null;
+  if (typeof display_name !== "string" || typeof blurb !== "string") return null;
+  if (typeof public_key !== "string") return null;
+  if (typeof login_key_hash !== "string" || !LOGIN_KEY_HASH_RE.test(login_key_hash)) return null;
+
+  const displayName = display_name.trim();
+  const cleanBlurb = blurb.trim();
+  if (!displayName || displayName.length > 60) return null;
+  if (cleanBlurb.length > 200) return null;
+  if (/[\u0000-\u001f\u007f]/.test(displayName + cleanBlurb)) return null;
+  if (!(await isValidOwnerPublicKey(public_key))) return null;
+
+  return {
+    invite_code,
+    handle,
+    display_name: displayName,
+    blurb: cleanBlurb,
+    public_key,
+    login_key_hash,
+  };
+}
+
+export async function parseResetPayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { public_key, login_key_hash } = data;
+  if (typeof public_key !== "string") return null;
+  if (typeof login_key_hash !== "string" || !LOGIN_KEY_HASH_RE.test(login_key_hash)) return null;
+  if (!(await isValidOwnerPublicKey(public_key))) return null;
+  return { public_key, login_key_hash };
+}
+
 const TOO_LARGE = Symbol("tooLarge");
 
 // Read at most maxBytes of the request body. Never trust Content-Length alone:
@@ -154,6 +226,10 @@ export function utcDayString(nowMs) {
 
 export function retentionCutoffDay(nowMs) {
   return new Date(nowMs - RETENTION_DAYS * DAY_MS).toISOString().slice(0, 10);
+}
+
+export function inviteCutoffIso(nowMs) {
+  return `${new Date(nowMs - INVITE_TTL_DAYS * DAY_MS).toISOString().slice(0, 19)}Z`;
 }
 
 async function hmacHex(secret, message) {
@@ -230,6 +306,279 @@ async function handleGetOwner(rawHandle, env) {
   });
 }
 
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Constant-time comparison for two 64-character lowercase SHA-256 hex strings.
+export function timingSafeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== 64 || b.length !== 64) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+// "Authorization: Gecret <handle>:<loginKey>" — credentials are never accepted in the URL.
+export function parseAuthHeader(value) {
+  if (typeof value !== "string") return null;
+  const match = /^Gecret ([a-z0-9_]{3,20}):([A-Za-z0-9_-]{1,256})$/i.exec(value.trim());
+  if (!match) return null;
+  if (match[1] !== match[1].toLowerCase()) return null;
+  return { handle: match[1], loginKey: match[2] };
+}
+
+// Opaque failed-login bucket for the caller's IP and current UTC hour. The raw IP is
+// only ever an HMAC input here; it is never stored, logged or returned.
+async function loginLimitContext(env, request, nowMs) {
+  const nowSec = Math.floor(nowMs / 1000);
+  const hour = new Date(nowMs).toISOString().slice(0, 13); // YYYY-MM-DDTHH (UTC)
+  const hourExpires = Math.floor(nowSec / 3600) * 3600 + 3600;
+  const ip = (request.headers.get("cf-connecting-ip") || "").trim() || "unknown";
+  const bucket = await hmacHex(env.RATE_LIMIT_SECRET, `login-fail:v1\n${ip}\n${hour}`);
+  const row = await env.DB.prepare("SELECT count, expires_at FROM rate_limits WHERE bucket = ?")
+    .bind(bucket)
+    .first();
+  const blocked = Boolean(
+    row && row.expires_at > nowSec && row.count >= RATE_LIMITS.failedLoginsPerHour,
+  );
+  return { bucket, hourExpires, nowSec, blocked, retryAfter: Math.max(1, hourExpires - nowSec) };
+}
+
+/**
+ * Verify the owner login key from the Authorization header.
+ * Returns { status: "ok", owner } or one of { status: "unauthorized" | "rate_limited" | "server_error" }.
+ * Unknown handles, wrong keys and revoked owners all produce the same 401.
+ */
+async function authenticateOwner(request, env) {
+  if (!env.RATE_LIMIT_SECRET) return { status: "server_error" };
+  const nowMs = Date.now();
+  const limit = await loginLimitContext(env, request, nowMs);
+  if (limit.blocked) return { status: "rate_limited", retryAfter: limit.retryAfter };
+
+  const header = request.headers.get("authorization");
+  const parsed = parseAuthHeader(header);
+  let owner = null;
+  let keyHash = "";
+  if (parsed) {
+    keyHash = await sha256Hex(parsed.loginKey);
+    owner = await env.DB.prepare(
+      "SELECT id, login_key_hash FROM owners WHERE handle = ? AND revoked = 0",
+    )
+      .bind(parsed.handle)
+      .first();
+  }
+
+  // Always compare against a 64-char hash so missing handles and wrong keys take the
+  // same comparison path.
+  const storedHash = owner ? owner.login_key_hash : DUMMY_LOGIN_KEY_HASH;
+  const keyOk = parsed !== null && timingSafeEqualHex(keyHash, storedHash);
+  if (!parsed || !owner || !keyOk) {
+    // Rate-limit failed login attempts only (a request with no auth header is just 401).
+    if (header !== null) {
+      await bumpBucket(
+        env.DB,
+        limit.bucket,
+        RATE_LIMITS.failedLoginsPerHour,
+        limit.hourExpires,
+        limit.nowSec,
+      );
+    }
+    return { status: "unauthorized" };
+  }
+  return { status: "ok", owner };
+}
+
+function authErrorResponse(auth) {
+  if (auth.status === "server_error") return errorJson(500, "server_error");
+  if (auth.status === "rate_limited") {
+    return errorJson(429, "rate_limited", { "Retry-After": String(auth.retryAfter) });
+  }
+  return errorJson(401, "unauthorized");
+}
+
+async function handleGetInbox(request, env, url) {
+  const auth = await authenticateOwner(request, env);
+  if (auth.status !== "ok") return authErrorResponse(auth);
+
+  let limit = INBOX_DEFAULT_LIMIT;
+  const rawLimit = url.searchParams.get("limit");
+  if (rawLimit !== null) {
+    if (!/^\d{1,2}$/.test(rawLimit)) return errorJson(400, "invalid_request");
+    limit = Number(rawLimit);
+    if (limit < 1 || limit > INBOX_MAX_LIMIT) return errorJson(400, "invalid_request");
+  }
+
+  let cursor = null;
+  const rawCursor = url.searchParams.get("cursor");
+  if (rawCursor !== null) {
+    const match = INBOX_CURSOR_RE.exec(rawCursor);
+    if (!match) return errorJson(400, "invalid_request");
+    cursor = { day: match[1], id: match[2] };
+  }
+
+  const statement = cursor
+    ? env.DB.prepare(
+        `SELECT id, ephemeral_pub, iv, ciphertext, day FROM submissions
+         WHERE owner_id = ? AND (day < ? OR (day = ? AND id < ?))
+         ORDER BY day DESC, id DESC LIMIT ?`,
+      ).bind(auth.owner.id, cursor.day, cursor.day, cursor.id, limit + 1)
+    : env.DB.prepare(
+        `SELECT id, ephemeral_pub, iv, ciphertext, day FROM submissions
+         WHERE owner_id = ? ORDER BY day DESC, id DESC LIMIT ?`,
+      ).bind(auth.owner.id, limit + 1);
+  const result = await statement.all();
+  const rows = Array.isArray(result?.results) ? result.results : [];
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const nextCursor = rows.length > limit && last ? `${last.day}:${last.id}` : null;
+
+  return json({
+    messages: page.map((row) => ({
+      id: row.id,
+      ephemeral_pub: row.ephemeral_pub,
+      iv: row.iv,
+      ciphertext: row.ciphertext,
+      day: row.day,
+    })),
+    next_cursor: nextCursor,
+  });
+}
+
+async function handleDeleteInboxItem(request, env, rawId) {
+  const auth = await authenticateOwner(request, env);
+  if (auth.status !== "ok") return authErrorResponse(auth);
+
+  let id;
+  try {
+    id = decodeURIComponent(rawId);
+  } catch {
+    return errorJson(404, "not_found");
+  }
+  if (!SUBMISSION_ID_RE.test(id)) return errorJson(404, "not_found");
+
+  // Owner id is part of the DELETE predicate: an owner can never delete another owner's row.
+  const result = await env.DB.prepare("DELETE FROM submissions WHERE id = ? AND owner_id = ?")
+    .bind(id, auth.owner.id)
+    .run();
+  if (!result || !result.meta || !(result.meta.changes > 0)) return errorJson(404, "not_found");
+  return json({ ok: true });
+}
+
+async function readJsonObject(request) {
+  const body = await readBodyLimited(request, MAX_BODY_BYTES);
+  if (body === TOO_LARGE) return { error: errorJson(413, "payload_too_large") };
+  if (!body) return { error: errorJson(400, "invalid_request") };
+  try {
+    return { data: JSON.parse(new TextDecoder().decode(body)) };
+  } catch {
+    return { error: errorJson(400, "invalid_request") };
+  }
+}
+
+async function handleSetup(request, env) {
+  const { data, error } = await readJsonObject(request);
+  if (error) return error;
+  const payload = await parseSetupPayload(data);
+  if (!payload) return errorJson(400, "invalid_request");
+
+  const nowMs = Date.now();
+  const nowIso = `${new Date(nowMs).toISOString().slice(0, 19)}Z`;
+  const cutoff = inviteCutoffIso(nowMs);
+  const codeHash = await sha256Hex(payload.invite_code);
+
+  // Friendly pre-checks. The batch below is the authoritative, atomic check.
+  const invite = await env.DB.prepare(
+    "SELECT code_hash FROM invites WHERE code_hash = ? AND used_at IS NULL AND created_at >= ?",
+  )
+    .bind(codeHash, cutoff)
+    .first();
+  if (!invite) return errorJson(410, "invite_invalid");
+
+  const existingHandle = await env.DB.prepare("SELECT 1 AS found FROM owners WHERE handle = ?")
+    .bind(payload.handle)
+    .first();
+  if (existingHandle) return errorJson(409, "handle_taken");
+
+  const ownerId = crypto.randomUUID();
+  // One D1 batch is a single transaction:
+  // - The owner row is inserted only while the invite is still unused and unexpired.
+  // - The invite is consumed only if this exact owner row now exists. A taken handle
+  //   (ON CONFLICT DO NOTHING) leaves the invite unused so another handle can be tried.
+  // - Concurrent requests serialize on the database, so only one can consume the invite.
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO owners (id, handle, display_name, blurb, public_key, login_key_hash, created_at, revoked)
+       SELECT ?, ?, ?, ?, ?, ?, ?, 0
+       FROM invites
+       WHERE code_hash = ? AND used_at IS NULL AND created_at >= ?
+       ON CONFLICT(handle) DO NOTHING`,
+    ).bind(
+      ownerId,
+      payload.handle,
+      payload.display_name,
+      payload.blurb,
+      payload.public_key,
+      payload.login_key_hash,
+      nowIso,
+      codeHash,
+      cutoff,
+    ),
+    env.DB.prepare(
+      `UPDATE invites SET used_at = ?
+       WHERE code_hash = ? AND used_at IS NULL AND created_at >= ?
+         AND EXISTS (
+           SELECT 1 FROM owners
+           WHERE id = ? AND handle = ? AND public_key = ? AND login_key_hash = ?
+         )`,
+    ).bind(
+      nowIso,
+      codeHash,
+      cutoff,
+      ownerId,
+      payload.handle,
+      payload.public_key,
+      payload.login_key_hash,
+    ),
+  ]);
+
+  const inserted = Number(results?.[0]?.meta?.changes) > 0;
+  const consumed = Number(results?.[1]?.meta?.changes) > 0;
+  if (inserted && consumed) return json({ ok: true }, 201);
+
+  if (!inserted) {
+    const handleRow = await env.DB.prepare("SELECT 1 AS found FROM owners WHERE handle = ?")
+      .bind(payload.handle)
+      .first();
+    if (handleRow) return errorJson(409, "handle_taken");
+    return errorJson(410, "invite_invalid");
+  }
+  // Inserted but not consumed should be impossible inside one batch transaction.
+  return errorJson(500, "server_error");
+}
+
+async function handleResetInboxKeys(request, env) {
+  const auth = await authenticateOwner(request, env);
+  if (auth.status !== "ok") return authErrorResponse(auth);
+
+  const { data, error } = await readJsonObject(request);
+  if (error) return error;
+  const payload = await parseResetPayload(data);
+  if (!payload) return errorJson(400, "invalid_request");
+
+  // Atomic: replace the owner's credentials and delete every message encrypted to
+  // the old public key. Old login keys and recovery codes stop working immediately.
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE owners SET public_key = ?, login_key_hash = ? WHERE id = ? AND revoked = 0",
+    ).bind(payload.public_key, payload.login_key_hash, auth.owner.id),
+    env.DB.prepare("DELETE FROM submissions WHERE owner_id = ?").bind(auth.owner.id),
+  ]);
+
+  if (!(Number(results?.[0]?.meta?.changes) > 0)) return errorJson(401, "unauthorized");
+  return json({ ok: true });
+}
+
 async function handleSubmit(request, env) {
   const body = await readBodyLimited(request, MAX_BODY_BYTES);
   if (body === TOO_LARGE) return errorJson(413, "payload_too_large");
@@ -289,6 +638,23 @@ async function routeApi(request, env, url) {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleSubmit(request, env);
   }
+  if (url.pathname === "/api/setup") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleSetup(request, env);
+  }
+  if (url.pathname === "/api/inbox") {
+    if (request.method !== "GET") return methodNotAllowed("GET");
+    return handleGetInbox(request, env, url);
+  }
+  if (url.pathname === "/api/inbox/reset") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handleResetInboxKeys(request, env);
+  }
+  const inboxItemMatch = /^\/api\/inbox\/([^/]+)$/.exec(url.pathname);
+  if (inboxItemMatch) {
+    if (request.method !== "DELETE") return methodNotAllowed("DELETE");
+    return handleDeleteInboxItem(request, env, inboxItemMatch[1]);
+  }
   const ownerMatch = /^\/api\/owner\/([^/]+)$/.exec(url.pathname);
   if (ownerMatch) {
     if (request.method !== "GET") return methodNotAllowed("GET");
@@ -299,12 +665,16 @@ async function routeApi(request, env, url) {
 
 /**
  * Scheduled cleanup (cron "30 21 * * *"): delete submissions older than 30 days
- * (compared by stored UTC day) and expired rate-limit buckets.
+ * (compared by stored UTC day), expired rate-limit buckets and unused invites
+ * older than 7 days.
  */
 export async function runCleanup(env, nowMs = Date.now()) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM submissions WHERE day < ?").bind(retentionCutoffDay(nowMs)),
     env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(Math.floor(nowMs / 1000)),
+    env.DB.prepare("DELETE FROM invites WHERE used_at IS NULL AND created_at < ?").bind(
+      inviteCutoffIso(nowMs),
+    ),
   ]);
 }
 

@@ -70,7 +70,7 @@ const keyPair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, 
 const publicKeyB64 = Buffer.from(await subtle.exportKey("raw", keyPair.publicKey)).toString("base64");
 const privateKeyPkcs8 = Buffer.from(await subtle.exportKey("pkcs8", keyPair.privateKey));
 
-// 2. Login key (for the future owner login): store only its SHA-256 hash. Shown once.
+// 2. Login key (for owner login at /inbox): store only its SHA-256 hash. Shown once.
 const loginKey = randomBytes(32).toString("base64url");
 const loginKeyHash = Buffer.from(
   await subtle.digest("SHA-256", new TextEncoder().encode(loginKey)),
@@ -118,6 +118,6 @@ console.log(`\nCreated REMOTE test owner @${handle} (${displayName})`);
 console.log(`Public key:  ${publicKeyB64}`);
 console.log("\nPrivate key (PKCS#8 base64) — shown ONCE. Keep it secret and out of git:");
 console.log(privateKeyPkcs8.toString("base64"));
-console.log(`\nLogin key (shown once, for the future owner login): ${loginKey}`);
+console.log(`\nLogin key (shown once, for owner login at /inbox): ${loginKey}`);
 console.log(`\nLive link: https://gecret.gecapps.workers.dev/to/${handle}\n`);
 console.log("Temporary test tool — remove with: npm run owner:remove -- " + handle + "\n");

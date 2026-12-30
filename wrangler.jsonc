@@ -18,7 +18,8 @@
   "observability": {
     "enabled": false
   },
-  // 21:30 UTC = 03:00 IST. Deletes submissions older than 30 days and expired rate-limit buckets.
+  // 21:30 UTC = 03:00 IST. Deletes submissions older than 30 days, expired rate-limit
+  // buckets and unused invites older than 7 days.
   "triggers": {
     "crons": ["30 21 * * *"]
   },

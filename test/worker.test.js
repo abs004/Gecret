@@ -73,8 +73,12 @@ test("parseSubmitPayload rejects malformed envelopes", () => {
   }
 });
 
-test("rate limits are 30 per sender bucket per day and 200 per owner per hour", () => {
-  assert.deepEqual(RATE_LIMITS, { perSenderPerDay: 30, perOwnerPerHour: 200 });
+test("rate limits are centralized and frozen", () => {
+  assert.deepEqual(RATE_LIMITS, {
+    perSenderPerDay: 30,
+    perOwnerPerHour: 200,
+    failedLoginsPerHour: 10,
+  });
   assert.ok(Object.isFrozen(RATE_LIMITS));
 });
 

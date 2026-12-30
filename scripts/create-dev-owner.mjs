@@ -88,5 +88,5 @@ console.log(`\nCreated local dev owner @${handle} (${displayName})`);
 console.log(`Public key:  ${publicKeyB64}`);
 console.log("\nPrivate key (PKCS#8 base64) — shown ONCE. Keep it secret and out of git:");
 console.log(privateKeyPkcs8.toString("base64"));
-console.log(`\nLogin key (shown once, for the future owner login): ${loginKey}`);
+console.log(`\nLogin key (shown once, for owner login at /inbox): ${loginKey}`);
 console.log(`\nTry it: http://localhost:8787/to/${handle}\n`);

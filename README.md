@@ -1,21 +1,29 @@
 # Gecret
 
-Anonymous-message inbox PWA. This repo currently implements the **sending side**
-(roadmap step 1): a public send page at `/to/<handle>`, end-to-end encryption in the
-sender's browser, a submit API with Turnstile + rate limits, and a daily cleanup cron.
+Anonymous-message inbox PWA. This repo implements the **sending side** (roadmap step 1)
+— a public send page at `/to/<handle>`, end-to-end encryption in the sender's browser,
+a submit API with Turnstile + rate limits, and a daily cleanup cron — **roadmap
+step 2**: invite-only owner setup at `/setup`, recovery at `/recover`, and an inbox
+with in-browser decryption, key reset and deletion at `/inbox` — and the **story-card
+export** part of roadmap step 3: a 1080x1920 PNG "Share as story" export rendered
+entirely on the owner's device.
 
-Owner login, inbox/decryption UI, invites UI, web push and PWA install are **not built yet**.
+Web push alerts and PWA install are **not built yet**.
 
 ## Architecture
 
 A single Cloudflare Worker named `gecret` (`worker/index.js`):
 
 - **Static assets**: serves the Vite + React build from `dist/` with SPA fallback, so
-  `/to/<handle>` loads the app. `assets.run_worker_first` is `["/api/*"]`, so every
-  non-API request is served by Cloudflare's asset router without invoking the Worker.
-- **API**: `GET /api/owner/:handle` and `POST /api/submit`.
+  `/to/<handle>`, `/setup`, `/recover` and `/inbox` load the app. The owner pages are
+  lazy-loaded JS chunks so the public send page stays small. `assets.run_worker_first`
+  is `["/api/*"]`, so every non-API request is served by Cloudflare's asset router
+  without invoking the Worker.
+- **API**: `GET /api/owner/:handle`, `POST /api/submit`, `POST /api/setup`,
+  `GET /api/inbox`, `DELETE /api/inbox/:id` and `POST /api/inbox/reset`.
 - **Cron**: `30 21 * * *` (21:30 UTC = 03:00 IST) runs `scheduled()`, deleting
-  submissions older than 30 days and expired rate-limit buckets.
+  submissions older than 30 days, expired rate-limit buckets and unused invites older
+  than 7 days.
 - **Storage**: D1 database `gecret-db` (binding `DB`), schema in `migrations/`.
 - **Bot protection**: Cloudflare Turnstile.
 - `observability.enabled` is `false` and the code never calls `console.*`, so request
@@ -60,17 +68,62 @@ background remains.
   logged, returned, or sent to Turnstile (`remoteip` is deliberately omitted).
 - **No cookies or auth headers** are read on submit; the browser sends the request
   with `credentials: "omit"`.
+- **Owner auth** (`/api/inbox` and `DELETE /api/inbox/:id`) uses
+  `Authorization: Gecret <handle>:<loginKey>`, never credentials in the URL. The login
+  key is hashed with SHA-256 exactly as the owner scripts do and compared in constant
+  time. Unknown handles, wrong keys, bad headers and revoked owners all return the same
+  `401 {"error":"unauthorized"}`. Deletes include the authenticated owner id in the
+  `DELETE` predicate, so one owner can never read or delete another owner's messages.
+- **Failed logins are rate limited** in HMAC buckets: `login-fail:v1\n<ip>\n<YYYY-MM-DDTHH>`
+  keyed with `RATE_LIMIT_SECRET`; the raw IP is only an HMAC input and is never stored
+  or logged.
+- **Owners are invite-only.** Invite links carry the random code in the URL fragment
+  (`/setup#<code>`), which browsers never send to the server or include in logs. The
+  invites table stores only its SHA-256 hash. `/setup` reads the fragment and removes
+  it from the address bar with `history.replaceState`; the Worker accepts the code only
+  in the setup POST body. Unused invites expire after 7 days and are deleted by the
+  daily cron. Setup consumes the invite and inserts the owner in one atomic D1 batch,
+  so concurrent requests can create only one owner; a taken handle returns
+  `409 handle_taken` without consuming the invite.
+- **Only public material is sent during setup and reset.** The browser generates the
+  ECDH keypair and login key locally and sends just `public_key` and `login_key_hash`
+  (plus profile fields at setup). The private key and recovery code never leave the
+  browser.
+- **Client-only recovery code (`gr1`).** The recovery code is
+  `gr1.<base64url(private scalar d (32 bytes) || login key raw (32 bytes))>`, about 90
+  characters. It is shown once with the handle, and the user must confirm they saved
+  both before setup or reset finishes. The server never receives or stores it. On
+  `/recover`, the browser fetches the public profile, rebuilds the keypair, checks it
+  against the public key and verifies the login key against `/api/inbox`.
+- **The private key never leaves the device.** On `/setup`, `/recover` and `/inbox` it
+  is imported with WebCrypto as a **non-extractable** `CryptoKey` (`extractable: false`)
+  and stored in IndexedDB together with the handle, login key and public profile data.
+  The temporary extractable keypair used to build the recovery code is not stored. The
+  key is checked against the owner's public key locally by comparing
+  `ECDH(ephemeral private, owner public)` with `ECDH(owner private, ephemeral public)`,
+  so nothing needs to be exported for login. Logging out clears IndexedDB.
+- **Resetting keys is destructive and atomic.** `POST /api/inbox/reset` requires the
+  current login key and replaces the owner's public key and login-key hash while
+  deleting all of that owner's submissions in one D1 batch. Old login keys and old
+  recovery codes stop working immediately. Other devices that still hold the old login
+  key get a `401` from `/api/inbox`, clear their stored session and are sent to
+  `/recover`.
 - **End-to-end encryption in the browser** (`src/lib/crypto.js`): plaintext and keys
   never leave the device. The server only ever sees the ciphertext envelope.
+- **Story cards never leave the device to be made.** The inbox message and optional
+  owner reply are drawn to an off-screen `<canvas>` and exported locally as a PNG.
+  No message or reply bytes are sent to the Worker or any other server; only the
+  same-origin Gecret logo image is loaded for the card header.
 - **Strict headers**: CSP (only `'self'` + `https://challenges.cloudflare.com` for
-  Turnstile), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
+  Turnstile, plus `blob:` in `img-src` so the local story-card preview can display
+  its object URL), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `Permissions-Policy`. Static
   assets and the SPA shell get them from `public/_headers`; Worker/API responses set
   their own in `worker/index.js`.
 
 ## Encryption format (v1)
 
-The future owner inbox must implement the inverse with the same parameters.
+The owner inbox at `/inbox` implements the inverse with the same parameters.
 
 ```
 ephemeral_pub : base64 of the ephemeral public key, raw uncompressed P-256 point (65 bytes, starts 0x04)
@@ -95,17 +148,91 @@ emoji) exceeds the byte limit. The dev owner script prints the owner private key
 PKCS#8 base64, which imports directly with
 `crypto.subtle.importKey("pkcs8", ..., { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"])`.
 
+## Invites, setup, recovery and reset
+
+1. Generate a one-time invite with `npm run invite:remote` (remote D1, asks for `y`
+   confirmation) or `npm run invite:dev` (local D1). The script stores only the
+   SHA-256 hash of the random code and prints a `/setup#<code>` link once. Unused
+   invites expire after 7 days.
+2. Open the link on `/setup`. The page reads the code from the URL fragment and
+   immediately strips it from the address bar. If it detects a common in-app browser
+   (Instagram, Facebook, WhatsApp, etc.), it advises opening the link in Chrome and
+   offers a copy button for the setup link, because in-app browser storage may not
+   carry over.
+3. Choose a handle, display name and optional blurb. The browser generates an ECDH
+   P-256 keypair, a 32-byte login key and the `gr1` recovery code. Only the public key
+   and SHA-256 login-key hash are sent to `POST /api/setup`.
+4. The page shows the handle together with the recovery code and requires the user to
+   confirm they saved both before creating the inbox. If the handle is taken, the same
+   keys and recovery code stay on screen, the user picks another handle, and is warned
+   to update the saved handle. On a lost/ambiguous response, the page probes the new
+   login key before retrying and never generates replacement keys automatically.
+5. On `/recover`, the user enters the handle and recovery code. The browser rebuilds
+   the non-extractable private key locally, checks it against the owner's public key,
+   verifies the login key against `/api/inbox`, saves the session in IndexedDB and
+   opens `/inbox`.
+6. Logged-in owners can use **Reset my keys** in `/inbox`. After a warning that all
+   existing messages will become unreadable and be deleted, the browser generates a
+   new keypair, login key and recovery code; the user again confirms they saved the new
+   recovery details. `POST /api/inbox/reset` atomically replaces the owner's public key
+   and login-key hash and deletes all of that owner's submissions. Lost responses are
+   handled the same way: the new login key is checked before any retry, and the new
+   recovery code stays on screen until success is confirmed.
+
+## Story-card export
+
+Each decrypted message in `/inbox` has a **Share as story** button. It lazy-loads
+`src/components/StoryCardExport.jsx` (a separate Vite chunk, so the public send page
+and inbox bundle stay small) and works entirely in the owner's browser:
+
+- Draws a **1080x1920** dark G-Chat-style PNG on `<canvas>` with the Gecret logo, the
+  message in a card and the owner's send link (`<host>/to/<handle>`) in the footer.
+  All important content stays inside the 250px top/bottom safe area that Instagram
+  covers. No web fonts or third-party assets are used — only the system font stack and
+  the same-origin logo.
+- Wraps and auto-sizes text using `Intl.Segmenter` grapheme clusters, so emoji ZWJ
+  sequences, flags, Malayalam combining clusters and Manglish text are never split.
+  Hard line breaks, blank lines and very long unbroken words are handled, and a
+  1000-character message fits without cutting anything off (text shrinks as needed).
+- Offers an **Optional reply** textarea (up to 280 characters). The owner's answer is
+  drawn under the message with an `OWNER'S REPLY` label. It exists only in component
+  state, is never stored and is discarded when the preview closes.
+- Shows the generated PNG as a **preview first**. If `navigator.share` supports PNG
+  files (`navigator.canShare({ files })`), the primary button opens the share sheet
+  with a `gecret-story-<handle>.png` `File`; otherwise it offers a PNG download
+  (with a download fallback next to the share button). In detected in-app browsers
+  where file sharing is unavailable, no share/download button is shown and the image
+  is displayed with a **long-press to save** instruction.
+- Preview object URLs are revoked when replaced or when the dialog closes.
+
+CSP note: `public/_headers` now allows `blob:` in `img-src` (`img-src 'self' data:
+blob:`) so the preview `<img>` can show the locally generated PNG blob. Nothing else
+in the CSP was loosened.
+
 ## Project layout
 
 ```
 wrangler.jsonc            Worker config: assets, D1, cron, observability off
 migrations/0001_init.sql  owners, invites, submissions, rate_limits
 worker/index.js           API routes, Turnstile check, rate limits, cleanup, headers
-scripts/create-dev-owner.mjs  creates a local dev owner, prints private key once
+scripts/create-invite.mjs     creates a local or remote one-time setup invite (hash only)
+scripts/create-dev-owner.mjs  legacy local dev owner helper, prints private key once
 scripts/create-remote-owner.mjs  TEMPORARY: creates a remote test owner (asks first)
 scripts/remove-remote-owner.mjs  TEMPORARY: removes a remote owner + submissions (asks first)
 src/lib/crypto.js         encryptFor / decryptWith (WebCrypto only)
+src/lib/ownerKey.js       non-extractable PKCS#8 import + private/public key match check
+src/lib/recovery.js       key/login generation, gr1 recovery codes, non-extractable key restore
+src/lib/ownerApi.js       shared Authorization header + new-login-key probe helpers
+src/lib/browser.js        in-app browser detection for setup warnings and story fallback
+src/lib/session.js        IndexedDB session storage (private CryptoKey + login key)
+src/lib/storyLayout.js    grapheme wrapping, auto-size and story-card geometry (pure)
+src/lib/storyCanvas.js    local 1080x1920 canvas renderer + PNG blob export
 src/pages/SendPage.jsx    /to/:handle send form + sent screen
+src/pages/SetupPage.jsx   /setup invite-only owner setup + recovery confirmation (lazy chunk)
+src/pages/RecoverPage.jsx /recover new-device recovery (lazy chunk)
+src/pages/InboxPage.jsx   /inbox login, decryption, delete, reset keys, story export (lazy chunk)
+src/components/RecoveryDetails.jsx  handle + recovery code display/copy block
+src/components/StoryCardExport.jsx story preview, optional reply, share/download/long-press
 src/components/Turnstile.jsx  explicit Turnstile widget loader
 src/config.js             public build-time config (sitekey, G-Chat URL)
 src/styles.css            dark, mobile-first G-Chat-style theme
@@ -113,7 +240,7 @@ public/_headers           CSP + security headers for static assets / SPA
 public/site.webmanifest   PWA manifest (name, icons, dark theme colors)
 public/assets/            favicons, app icons, header logo (256px WebP)
 design/Gecret logo.png    original large logo source (not served)
-test/                     node:test suites (crypto + worker helpers)
+test/                     node:test suites (crypto, recovery, browser, worker)
 .dev.vars.example         local Worker secrets (Turnstile test keys)
 .env.example              local Vite build-time config (test sitekey)
 .env.production           public production build-time config (loaded by `npm run build`)
@@ -143,19 +270,24 @@ values only (Turnstile sitekey and G-Chat URL); `npm run build` loads it automat
 
 ```sh
 npm run db:migrate:local
-npm run owner:dev -- alice "Alice" "Ask me anything — anonymously."
+npm run invite:dev
 npm run dev
 ```
 
 - `npm run db:migrate:local` applies `migrations/` to the local D1 database in
   `.wrangler/state/`.
-- `npm run owner:dev -- <handle> "<display name>" ["blurb"]` generates an ECDH P-256
-  keypair, inserts the owner into **local** D1 and prints the private key (PKCS#8
-  base64) **once**. Only the public key and a hash of a random login key go into the
-  database.
+- `npm run invite:dev` inserts a one-time invite hash into **local** D1 and prints a
+  `http://localhost:8787/setup#<code>` link once. Start `npm run dev` and open that
+  link to create an owner through the real `/setup` flow (generate keys, save the
+  recovery code, create the inbox). Invites expire after 7 days if unused; run
+  `npm run invite:dev` for another one.
 - `npm run dev` builds the frontend for local dev (`vite build --mode development`,
   which loads `.env` with the Turnstile test keys) and starts `wrangler dev` on
-  <http://localhost:8787>. Open <http://localhost:8787/to/alice>.
+  <http://localhost:8787>. Open <http://localhost:8787/to/alice> to send, or
+  <http://localhost:8787/inbox> to log in, `/recover` to restore on a new device.
+- Legacy helper: `npm run owner:dev -- <handle> "<display name>" ["blurb"]` still
+  creates a local owner directly and prints the PKCS#8 private key and login key once
+  for `/inbox` testing. Prefer `invite:dev` + `/setup` for the normal flow.
 
 Notes:
 
@@ -177,6 +309,7 @@ Notes:
 ```sh
 curl -i http://localhost:8787/api/owner/alice
 curl -i http://localhost:8787/api/owner/nobody
+curl -i http://localhost:8787/api/inbox
 curl -i http://localhost:8787/to/alice
 ```
 
@@ -196,19 +329,29 @@ curl "http://localhost:8787/__scheduled?cron=30+21+*+*+*"
 ```
 
 The response is `Ran scheduled event`. This runs the scheduled handler once: it
-deletes submissions whose `day` is older than 30 days and rate-limit buckets whose
-`expires_at` has passed. (`wrangler.jsonc` includes `/__scheduled` in
-`run_worker_first` so the dev-only test route reaches the Worker instead of being
-answered with the SPA fallback; without `--test-scheduled` that path just serves the
-app shell.)
+deletes submissions whose `day` is older than 30 days, rate-limit buckets whose
+`expires_at` has passed, and unused invites older than 7 days. (`wrangler.jsonc`
+includes `/__scheduled` in `run_worker_first` so the dev-only test route reaches the
+Worker instead of being answered with the SPA fallback; without `--test-scheduled` that
+path just serves the app shell.)
 
-## Remote test owners (temporary)
-
-> **Temporary test tools.** These commands are only a stopgap for testing the live
-> site before the owner flow exists. They will be replaced by the invite and setup
-> flow (owners are invite-only; no public signup).
+## Remote invites (and temporary legacy owner tools)
 
 With `wrangler login` done and remote migrations applied (`npm run db:migrate:remote`):
+
+```sh
+npm run invite:remote
+```
+
+- `invite:remote` asks for an explicit `y` confirmation before touching the **remote**
+  `gecret-db` D1 database. It generates a random invite code, stores **only its SHA-256
+  hash** in `invites` (the code expires after 7 days if unused), and prints a
+  `https://gecret.gecapps.workers.dev/setup#<code>` link **once**. Share that link
+  privately with the new owner. No schema migration beyond `0001_init.sql` is needed.
+
+> **Temporary test tools.** The old direct remote-owner commands are still kept for
+> legacy testing; normal owners should always be created through an invite and
+> `/setup`.
 
 ```sh
 npm run owner:remote -- alice "Alice" "Ask me anything"
@@ -217,8 +360,8 @@ npm run owner:remove -- alice
 
 - `owner:remote` generates the ECDH P-256 keypair **locally**, inserts the owner into
   the **remote** `gecret-db` D1 database via `wrangler d1 execute --remote`, and prints
-  the PKCS#8 private key (and the future login key) **once**. The private key is never
-  stored anywhere.
+  the PKCS#8 private key and login key **once** (usable to log in at `/inbox`). The
+  private key is never stored anywhere.
 - `owner:remove` deletes that owner and **all of its submissions** from the remote
   database.
 - Both commands print details and ask for an explicit `y` confirmation before touching
@@ -276,6 +419,65 @@ build, the real secret rejects its dummy tokens, so sends fail visibly with the
 - `200` `{ "display_name": "...", "blurb": "...", "public_key": "<base64 raw P-256>" }`
 - `404` `{ "error": "not_found" }` for unknown or revoked owners, or invalid handles.
 
+### `POST /api/setup`
+
+Creates an owner from a one-time invite. Body (JSON, max **4096 bytes**):
+
+```json
+{
+  "invite_code": "<base64url code from the /setup# fragment>",
+  "handle": "alice",
+  "display_name": "Alice",
+  "blurb": "Ask me anything",
+  "public_key": "<base64 raw P-256 public key, 65 bytes starting 0x04>",
+  "login_key_hash": "<lowercase hex SHA-256 of the login key>"
+}
+```
+
+- Validates the handle, display name (1–60 chars), blurb (0–200 chars, no control
+  characters), a real P-256 public key and a 64-character lowercase login-key hash.
+  The private key and recovery code are never accepted or sent.
+- `201 {"ok":true}`: the invite is consumed and the owner row is inserted in one atomic
+  D1 batch. Only one concurrent request can use an invite.
+- `400 invalid_request`, `409 handle_taken` (the invite stays unused so the same keys
+  can retry with another handle), `410 invite_invalid` (unknown, already used or older
+  than 7 days), `413 payload_too_large`, `500 server_error`. Non-POST gets `405`.
+
+### `GET /api/inbox`
+
+- **Auth (never in the URL):** `Authorization: Gecret <handle>:<loginKey>`.
+  The login key is hashed with SHA-256 hex and compared in constant time with
+  `owners.login_key_hash`. Missing/malformed headers, unknown handles, wrong keys and
+  revoked owners all return the same `401 {"error":"unauthorized"}`.
+- **Query:** `limit` (default `20`, max `50`) and `cursor` (pass the previous
+  `next_cursor` value; omit for the first page).
+- **`200`:** `{ "messages": [{ "id", "ephemeral_pub", "iv", "ciphertext", "day" }], "next_cursor": "..." | null }`.
+  Only the authenticated owner's messages are returned, newest first
+  (`day DESC, id DESC`), with `next_cursor` set when an older page exists.
+- **Errors:** `400 invalid_request` (bad limit/cursor), `401 unauthorized`,
+  `429 rate_limited` (failed-login limit, includes `Retry-After`), `500 server_error`
+  (missing `RATE_LIMIT_SECRET`). Non-GET requests get `405`.
+
+### `DELETE /api/inbox/:id`
+
+- Same `Authorization` header and errors as `GET /api/inbox`.
+- Deletes the message only if it belongs to the authenticated owner
+  (`WHERE id = ? AND owner_id = ?`): `200 {"ok":true}`, or `404 {"error":"not_found"}`
+  when the id is invalid, already gone, or belongs to another owner. Non-DELETE
+  requests get `405`.
+
+### `POST /api/inbox/reset`
+
+- Same `Authorization` header and auth errors as `GET /api/inbox`.
+- Body (JSON, max **4096 bytes**): `{ "public_key": "<base64 raw P-256>", "login_key_hash": "<64 lowercase hex>" }`.
+  The private key and recovery code are never sent.
+- Atomically (one D1 batch) updates the authenticated owner's `public_key` and
+  `login_key_hash` and deletes **all** of that owner's submissions. Other owners'
+  messages are untouched.
+- `200 {"ok":true}`; `400 invalid_request`, `401 unauthorized`, `429 rate_limited`,
+  `413 payload_too_large`, `500 server_error`. Non-POST gets `405`. After success the
+  old login key and old recovery code are rejected.
+
 ### `POST /api/submit`
 
 Body (JSON, max **4096 bytes**, streamed and counted, `Content-Length` is not trusted):
@@ -304,6 +506,12 @@ Rate limits (both stored as HMAC-SHA256 hex buckets, never raw IPs or handles):
 - **200 per UTC hour per owner** across all senders:
   `bucket = HMAC(RATE_LIMIT_SECRET, "hourly:v1\n" + ownerId + "\n" + YYYY-MM-DDTHH)`,
   expiring at the end of that hour.
+- **10 failed inbox logins per UTC hour per IP**:
+  `bucket = HMAC(RATE_LIMIT_SECRET, "login-fail:v1\n" + ip + "\n" + YYYY-MM-DDTHH)`,
+  incremented on failed `GET /api/inbox`, `DELETE /api/inbox/:id` or
+  `POST /api/inbox/reset` authentication (wrong handle/key, malformed header or revoked
+  owner). Once the limit is reached the endpoint returns `429 rate_limited` with
+  `Retry-After`. Requests with no `Authorization` header do not increment it.
 
 Buckets are incremented atomically with a single `INSERT ... ON CONFLICT ... RETURNING`
 statement. If `RATE_LIMIT_SECRET` or `TURNSTILE_SECRET` is missing the endpoint fails
@@ -314,8 +522,9 @@ closed with `500`.
 The daily cron (`30 21 * * *`) deletes:
 
 - `submissions` where `day < current UTC day - 30 days` (the day column is the only
-  time information stored), and
-- `rate_limits` where `expires_at <= now` (unix seconds).
+  time information stored),
+- `rate_limits` where `expires_at <= now` (unix seconds), and
+- `invites` where `used_at IS NULL AND created_at < now - 7 days`.
 
 ## Tests
 
@@ -327,8 +536,20 @@ npm run build   # Vite production build (loads .env.production)
 `test/crypto.test.js` covers round trip, wrong key and tampering failures, fresh
 ephemeral key/IV per message, bucket padding hiding length, bucket boundaries,
 Malayalam/emoji/Manglish text, and the plaintext size limit.
-`test/worker.test.js` covers strict base64 decoding, submission envelope validation and
-the UTC day/retention helpers.
+`test/owner-key.test.js` covers non-extractable PKCS#8 import and private/public key
+matching. `test/recovery.test.js` covers owner key/login generation, `gr1` recovery
+code round trips, non-extractable key restoration, decryption after recovery and
+rejection of wrong/malformed codes. `test/browser.test.js` covers in-app browser
+detection. `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering,
+hard line breaks, word/very-long-word wrapping, auto-sizing, 1000-character English,
+Manglish, Malayalam and emoji messages, optional-reply fitting within the story safe
+area and send-link formatting. `test/worker.test.js` covers strict base64 decoding, submission envelope
+validation and the UTC day/retention helpers. `test/worker-inbox.test.js` covers inbox
+authentication (including the uniform 401 for wrong handle/key and revoked owners),
+owner isolation on reads and deletes, cursor pagination/newest-first ordering,
+failed-login HMAC rate limiting without storing raw IPs, setup payload validation,
+one-time/concurrent invite consumption, 7-day expiry, taken-handle rollback, atomic
+key reset with old-key invalidation and invite cleanup.
 
 ## Deploying (not done yet)
 
@@ -347,5 +568,4 @@ Live URL: <https://gecret.gecapps.workers.dev>.
 
 ## Not built yet
 
-Owner invites/setup/login, inbox with decryption, web push alerts, PWA install, and
-story-card export.
+Web push alerts and PWA install.
