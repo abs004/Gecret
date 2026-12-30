@@ -102,6 +102,8 @@ wrangler.jsonc            Worker config: assets, D1, cron, observability off
 migrations/0001_init.sql  owners, invites, submissions, rate_limits
 worker/index.js           API routes, Turnstile check, rate limits, cleanup, headers
 scripts/create-dev-owner.mjs  creates a local dev owner, prints private key once
+scripts/create-remote-owner.mjs  TEMPORARY: creates a remote test owner (asks first)
+scripts/remove-remote-owner.mjs  TEMPORARY: removes a remote owner + submissions (asks first)
 src/lib/crypto.js         encryptFor / decryptWith (WebCrypto only)
 src/pages/SendPage.jsx    /to/:handle send form + sent screen
 src/components/Turnstile.jsx  explicit Turnstile widget loader
@@ -199,6 +201,28 @@ deletes submissions whose `day` is older than 30 days and rate-limit buckets who
 `run_worker_first` so the dev-only test route reaches the Worker instead of being
 answered with the SPA fallback; without `--test-scheduled` that path just serves the
 app shell.)
+
+## Remote test owners (temporary)
+
+> **Temporary test tools.** These commands are only a stopgap for testing the live
+> site before the owner flow exists. They will be replaced by the invite and setup
+> flow (owners are invite-only; no public signup).
+
+With `wrangler login` done and remote migrations applied (`npm run db:migrate:remote`):
+
+```sh
+npm run owner:remote -- alice "Alice" "Ask me anything"
+npm run owner:remove -- alice
+```
+
+- `owner:remote` generates the ECDH P-256 keypair **locally**, inserts the owner into
+  the **remote** `gecret-db` D1 database via `wrangler d1 execute --remote`, and prints
+  the PKCS#8 private key (and the future login key) **once**. The private key is never
+  stored anywhere.
+- `owner:remove` deletes that owner and **all of its submissions** from the remote
+  database.
+- Both commands print details and ask for an explicit `y` confirmation before touching
+  the remote database; anything else aborts without changes.
 
 ## Migrations
 

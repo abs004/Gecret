@@ -13,7 +13,9 @@
     "test": "node --test",
     "db:migrate:local": "wrangler d1 migrations apply gecret-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply gecret-db --remote",
-    "owner:dev": "node scripts/create-dev-owner.mjs"
+    "owner:dev": "node scripts/create-dev-owner.mjs",
+    "owner:remote": "node scripts/create-remote-owner.mjs",
+    "owner:remove": "node scripts/remove-remote-owner.mjs"
   },
   "dependencies": {
     "ogl": "^1.0.11",
