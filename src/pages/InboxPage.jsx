@@ -2,14 +2,18 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import RecoveryDetails from "../components/RecoveryDetails.jsx";
 import Shell from "../components/Shell.jsx";
 import { decryptWith } from "../lib/crypto.js";
+import { formatMessageDay } from "../lib/messageDay.js";
 import { checkLoginKey, ownerAuthHeaders } from "../lib/ownerApi.js";
 import { importOwnerPrivateKey, privateKeyMatchesPublicKey } from "../lib/ownerKey.js";
 import { generateOwnerCredentials } from "../lib/recovery.js";
+import { buildSendLink } from "../lib/sendLink.js";
 import { clearSession, loadSession, saveSession } from "../lib/session.js";
 
 const HANDLE_RE = /^[a-z0-9_]{3,20}$/;
 const LOGIN_KEY_RE = /^[A-Za-z0-9_-]{1,256}$/;
 const PAGE_LIMIT = 20;
+const MENU_ITEM_SELECTOR = '[role="menuitem"]:not(:disabled)';
+const MESSAGE_CARD_TONES = ["mint", "sky", "violet", "amber"];
 
 // Story-card canvas code and dependencies stay out of the public/send bundle and
 // load only when an owner opens a story preview.
@@ -431,10 +435,101 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
   const [resetBusy, setResetBusy] = useState(false);
   const [resetNotice, setResetNotice] = useState("");
   const [storyMessage, setStoryMessage] = useState(null);
+  const [linkCopied, setLinkCopied] = useState(false);
+  const [linkFallback, setLinkFallback] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const [logoutBusy, setLogoutBusy] = useState(false);
   const inFlightDelete = useRef(false);
   const resetInFlight = useRef(false);
   const resetUncertainRef = useRef(false);
+  const linkTimer = useRef(null);
+  const linkAttempt = useRef(0);
+  const mounted = useRef(true);
+  const menuButtonRef = useRef(null);
+  const menuRef = useRef(null);
+  const menuInitialFocus = useRef("first");
+  const logoutCancelRef = useRef(null);
+  const logoutReturnFocus = useRef(false);
+  const resetWarningRef = useRef(null);
   const closeStory = useCallback(() => setStoryMessage(null), []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (linkTimer.current !== null) {
+        clearTimeout(linkTimer.current);
+        linkTimer.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    linkAttempt.current += 1;
+    if (linkTimer.current !== null) {
+      clearTimeout(linkTimer.current);
+      linkTimer.current = null;
+    }
+    setLinkCopied(false);
+    setLinkFallback(false);
+  }, [session.handle]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onPointerDown(event) {
+      if (menuRef.current?.contains(event.target) || menuButtonRef.current?.contains(event.target)) return;
+      setMenuOpen(false);
+    }
+    function onKeyDown(event) {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setMenuOpen(false);
+      menuButtonRef.current?.focus();
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const items = menuRef.current ? Array.from(menuRef.current.querySelectorAll(MENU_ITEM_SELECTOR)) : [];
+    if (!items.length) return;
+    const target = menuInitialFocus.current === "last" ? items[items.length - 1] : items[0];
+    menuInitialFocus.current = "first";
+    target.focus();
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!logoutConfirm) {
+      if (logoutReturnFocus.current) {
+        logoutReturnFocus.current = false;
+        menuButtonRef.current?.focus();
+      }
+      return;
+    }
+    logoutCancelRef.current?.focus();
+  }, [logoutConfirm]);
+
+  useEffect(() => {
+    if (!logoutConfirm) return;
+    function onKeyDown(event) {
+      if (event.key !== "Escape" || logoutBusy) return;
+      event.preventDefault();
+      logoutReturnFocus.current = true;
+      setLogoutConfirm(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [logoutConfirm, logoutBusy]);
+
+  useEffect(() => {
+    if (resetPhase === "warning") resetWarningRef.current?.focus();
+  }, [resetPhase]);
 
   useEffect(() => {
     let cancelled = false;
@@ -583,6 +678,71 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
     setResetSavedConfirmed(false);
     setResetUncertain(false);
     setResetPhase("warning");
+  }
+
+  function startResetFromMenu() {
+    setMenuOpen(false);
+    startReset();
+  }
+
+  function openLogoutConfirm() {
+    setMenuOpen(false);
+    setLogoutConfirm(true);
+  }
+
+  function cancelLogout() {
+    if (logoutBusy) return;
+    logoutReturnFocus.current = true;
+    setLogoutConfirm(false);
+  }
+
+  async function confirmLogout() {
+    if (logoutBusy) return;
+    setLogoutBusy(true);
+    try {
+      await onLogout();
+    } finally {
+      if (mounted.current) setLogoutBusy(false);
+    }
+  }
+
+  function handleMenuButtonKeyDown(event) {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const items = menuRef.current ? Array.from(menuRef.current.querySelectorAll(MENU_ITEM_SELECTOR)) : [];
+    if (menuOpen && items.length) {
+      event.preventDefault();
+      const target = event.key === "ArrowUp" ? items[items.length - 1] : items[0];
+      target.focus();
+      return;
+    }
+    if (!menuOpen) {
+      event.preventDefault();
+      menuInitialFocus.current = event.key === "ArrowUp" ? "last" : "first";
+      setMenuOpen(true);
+    }
+  }
+
+  function handleMenuKeyDown(event) {
+    if (event.key === "Tab") {
+      setMenuOpen(false);
+      return;
+    }
+    const items = menuRef.current ? Array.from(menuRef.current.querySelectorAll(MENU_ITEM_SELECTOR)) : [];
+    if (!items.length) return;
+    const currentIndex = items.indexOf(document.activeElement);
+    let nextIndex = null;
+    if (event.key === "ArrowDown") {
+      nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = items.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    items[nextIndex].focus();
   }
 
   function cancelReset() {
@@ -759,7 +919,36 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
     }
   }
 
+  async function copySendLink() {
+    const attempt = ++linkAttempt.current;
+    if (linkTimer.current !== null) {
+      clearTimeout(linkTimer.current);
+      linkTimer.current = null;
+    }
+    setLinkCopied(false);
+    setLinkFallback(false);
+    const link = buildSendLink(window.location.origin, session.handle);
+
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(link);
+      if (!mounted.current || attempt !== linkAttempt.current) return;
+      setLinkCopied(true);
+      linkTimer.current = window.setTimeout(() => {
+        linkTimer.current = null;
+        if (mounted.current) setLinkCopied(false);
+      }, 2000);
+    } catch {
+      if (!mounted.current || attempt !== linkAttempt.current) return;
+      setLinkFallback(true);
+    }
+  }
+
   const empty = viewState === "ready" && messages.length === 0;
+  const sendLink = buildSendLink(window.location.origin, session.handle);
+  const menuDisabled = resetPhase !== null || resetBusy || logoutConfirm || logoutBusy;
 
   return (
     <Shell>
@@ -770,25 +959,142 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
             <h1 className="owner-name">{session.displayName}</h1>
             <p className="inbox-handle">@{session.handle}</p>
           </div>
-          <div className="inbox-head-actions">
+          <div className="inbox-menu">
             <button
+              ref={menuButtonRef}
               type="button"
-              className="btn btn-secondary btn-small inbox-logout"
-              onClick={onLogout}
-              disabled={resetPhase !== null || resetBusy}
+              className="inbox-menu-btn"
+              aria-label="Settings"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-controls="inbox-settings-menu"
+              onClick={() => setMenuOpen((open) => !open)}
+              onKeyDown={handleMenuButtonKeyDown}
+              disabled={menuDisabled}
             >
-              Log out
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
             </button>
-            <button
-              type="button"
-              className="link-btn inbox-reset"
-              onClick={startReset}
-              disabled={resetPhase !== null || resetBusy}
-            >
-              Reset my keys
-            </button>
+            {menuOpen ? (
+              <div
+                ref={menuRef}
+                id="inbox-settings-menu"
+                className="inbox-menu-dropdown"
+                role="menu"
+                aria-label="Settings"
+                onKeyDown={handleMenuKeyDown}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="inbox-menu-item"
+                  onClick={openLogoutConfirm}
+                >
+                  Log out
+                </button>
+                <div className="inbox-menu-sep" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="inbox-menu-item is-danger"
+                  onClick={startResetFromMenu}
+                >
+                  Reset my keys
+                </button>
+              </div>
+            ) : null}
           </div>
         </header>
+
+        <div className="inbox-share">
+          <button
+            type="button"
+            className={`btn btn-secondary inbox-copy-link${linkCopied ? " is-copied" : ""}`}
+            onClick={copySendLink}
+          >
+            {linkCopied ? "Copied!" : "Copy my link"}
+          </button>
+          <span className="sr-only" role="status" aria-live="polite">
+            {linkCopied ? "Link copied to clipboard." : ""}
+          </span>
+          {linkFallback ? (
+            <div className="inbox-link-fallback">
+              <label className="field-label" htmlFor="inbox-send-link">
+                Your send link
+              </label>
+              <input
+                id="inbox-send-link"
+                className="input inbox-link-input"
+                type="text"
+                value={sendLink}
+                readOnly
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                onFocus={(event) => event.currentTarget.select()}
+                onClick={(event) => event.currentTarget.select()}
+              />
+              <p className="hint" role="alert">
+                Couldn't copy automatically. Select the link and copy it manually.
+              </p>
+            </div>
+          ) : null}
+        </div>
+
+        {logoutConfirm ? (
+          <section
+            className="logout-panel"
+            role="alertdialog"
+            aria-labelledby="logout-confirm-title"
+            aria-describedby="logout-confirm-desc"
+          >
+            <h2 className="reset-title" id="logout-confirm-title">
+              Log out?
+            </h2>
+            <p className="logout-text" id="logout-confirm-desc">
+              You'll need your handle and recovery code to log in again.
+            </p>
+            <div className="reset-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={confirmLogout}
+                disabled={logoutBusy}
+                aria-busy={logoutBusy || undefined}
+              >
+                {logoutBusy ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" />
+                    <span>Logging out…</span>
+                  </>
+                ) : (
+                  <span>Log out</span>
+                )}
+              </button>
+              <button
+                ref={logoutCancelRef}
+                type="button"
+                className="btn btn-secondary"
+                onClick={cancelLogout}
+                disabled={logoutBusy}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        ) : null}
 
         {resetNotice ? (
           <p className="form-success" role="status">
@@ -797,7 +1103,13 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
         ) : null}
 
         {resetPhase === "warning" ? (
-          <section className="reset-panel" role="alertdialog" aria-labelledby="reset-warning-title">
+          <section
+            ref={resetWarningRef}
+            className="reset-panel"
+            role="alertdialog"
+            aria-labelledby="reset-warning-title"
+            tabIndex={-1}
+          >
             <h2 className="reset-title" id="reset-warning-title">
               Reset my keys?
             </h2>
@@ -943,8 +1255,11 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
               </div>
             ) : (
               <div className="message-list">
-                {messages.map((message) => (
-                  <article className="message-card" key={message.id}>
+                {messages.map((message, index) => (
+                  <article
+                    className={`message-card tone-${MESSAGE_CARD_TONES[index % MESSAGE_CARD_TONES.length]}`}
+                    key={message.id}
+                  >
                     <div className="message-body">
                       {message.status === "ok" ? (
                         message.text
@@ -953,7 +1268,9 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
                       )}
                     </div>
                     <footer className="message-foot">
-                      <span className="message-day">{message.day}</span>
+                      <time className="message-day" dateTime={message.day}>
+                        {formatMessageDay(message.day)}
+                      </time>
                       {confirmId === message.id ? (
                         <div className="message-confirm" role="group" aria-label="Confirm delete">
                           <span className="confirm-label">Delete this message?</span>
@@ -979,7 +1296,7 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
                           {message.status === "ok" ? (
                             <button
                               type="button"
-                              className="link-btn message-story"
+                              className="btn btn-primary message-story"
                               onClick={() => {
                                 setActionError("");
                                 setConfirmId(null);
@@ -991,7 +1308,7 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
                           ) : null}
                           <button
                             type="button"
-                            className="link-btn message-delete"
+                            className="message-delete"
                             onClick={() => {
                               setActionError("");
                               setConfirmId(message.id);

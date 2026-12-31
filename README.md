@@ -179,6 +179,35 @@ PKCS#8 base64, which imports directly with
    handled the same way: the new login key is checked before any retry, and the new
    recovery code stays on screen until success is confirmed.
 
+## Sharing your send link
+
+At the top of `/inbox`, **Copy my link** copies `<current origin>/to/<handle>` so owners
+can share their public send page. It shows **Copied!** for two seconds. If the Clipboard
+API is unavailable or copying fails, the same link is shown in a read-only selectable
+text field that selects its contents on focus or tap for manual copying.
+
+## Inbox message cards
+
+Message cards in `/inbox` rotate through soft mint, sky, violet and amber gradient
+accents. The message text is the main focus at 18px, and Malayalam/emoji text wraps
+with `overflow-wrap: anywhere` and preserved line breaks. Cards use a subtle staggered
+entrance animation that is disabled under `prefers-reduced-motion: reduce`.
+
+Each card shows only the stored UTC day: **Today**, **Yesterday**, a short date such as
+**28 Dec**, or **28 Dec 2025** when the year differs from the current UTC year. No time
+of day is stored or displayed, and the labels are calculated in UTC to match the
+server's `YYYY-MM-DD` day. **Share as story** is the primary 44px button, while
+**Delete** is a quieter 44px action with confirmation.
+
+## Inbox settings menu
+
+A gear button at the top right of `/inbox` opens a small settings menu containing
+**Log out** and **Reset my keys**. Reset my keys is styled as a destructive action and
+separated from Log out by a divider. The menu closes on an outside tap, `Escape` or
+choosing an option, supports arrow/Home/End keyboard navigation, and keeps 44px touch
+targets. Logging out now asks for in-page confirmation and reminds the owner that their
+handle and recovery code are needed to log in again.
+
 ## Story-card export
 
 Each decrypted message in `/inbox` has a **Share as story** button. It lazy-loads
@@ -229,13 +258,15 @@ src/lib/ownerKey.js       non-extractable PKCS#8 import + private/public key mat
 src/lib/recovery.js       key/login generation, gr1 recovery codes, non-extractable key restore
 src/lib/ownerApi.js       shared Authorization header + new-login-key probe helpers
 src/lib/browser.js        in-app browser detection for setup warnings and story fallback
+src/lib/messageDay.js     UTC Today/Yesterday/short-date formatting for message cards (pure)
+src/lib/sendLink.js       builds the owner's public /to/<handle> send link (pure)
 src/lib/session.js        IndexedDB session storage (private CryptoKey + login key)
 src/lib/storyLayout.js    grapheme wrapping, auto-size and variable message-box geometry (pure)
 src/lib/storyCanvas.js    local transparent message-box canvas renderer + PNG blob export
 src/pages/SendPage.jsx    /to/:handle send form + sent screen
 src/pages/SetupPage.jsx   /setup invite-only owner setup + recovery confirmation (lazy chunk)
 src/pages/RecoverPage.jsx /recover new-device recovery (lazy chunk)
-src/pages/InboxPage.jsx   /inbox login, decryption, delete, reset keys, story export (lazy chunk)
+src/pages/InboxPage.jsx   /inbox login, copy link, settings menu, logout, decryption, delete, reset keys, story export (lazy chunk)
 src/components/RecoveryDetails.jsx  handle + recovery code display/copy block
 src/components/StoryCardExport.jsx story preview, share/download/long-press
 src/components/Turnstile.jsx  explicit Turnstile widget loader
@@ -545,7 +576,9 @@ Malayalam/emoji/Manglish text, and the plaintext size limit.
 matching. `test/recovery.test.js` covers owner key/login generation, `gr1` recovery
 code round trips, non-extractable key restoration, decryption after recovery and
 rejection of wrong/malformed codes. `test/browser.test.js` covers in-app browser
-detection. `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering,
+detection. `test/message-day.test.js` covers UTC Today/Yesterday labels, month/year
+boundaries, short dates and older-year dates. `test/send-link.test.js` covers building
+`/to/<handle>` send links from the current origin. `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering,
 hard line breaks, word/very-long-word wrapping, auto-sizing, compact/variable box
 dimensions, logo placement, the 9:16 height cap, 1000-character English, Manglish,
 Malayalam and emoji messages, and no-truncation/no-overlap checks.

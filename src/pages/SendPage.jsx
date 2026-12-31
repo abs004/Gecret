@@ -300,7 +300,7 @@ function SendForm({ owner, handle }) {
               aria-invalid={tooLong || undefined}
             />
             <div className="field-meta" id="message-meta">
-              <span>Don't name people.</span>
+              <span>Be Respectful.</span>
               <span className={tooLong ? "counter over" : "counter"}>
                 {text.length}/{MAX_CHARS}
               </span>
