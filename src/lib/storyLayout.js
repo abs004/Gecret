@@ -1,73 +1,30 @@
 /**
- * Pure text layout for the 1080x1920 story card.
+ * Pure text layout for the transparent story message box.
  *
  * Canvas drawing lives in storyCanvas.js; this module has no DOM dependency so the
- * wrapping and auto-sizing rules can be unit tested in Node.
+ * wrapping, auto-sizing and variable box geometry can be unit tested in Node.
  */
 
-export const STORY_WIDTH = 1080;
-export const STORY_HEIGHT = 1920;
-export const STORY_SAFE_TOP = 250;
-export const STORY_SAFE_BOTTOM = STORY_HEIGHT - 250;
 export const STORY_FONT_STACK =
   'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Malayalam", sans-serif';
 export const STORY_FONT_WEIGHT = 600;
-export const STORY_REPLY_MAX_CHARS = 280;
 
 export const STORY_GEOMETRY = Object.freeze({
-  width: STORY_WIDTH,
-  height: STORY_HEIGHT,
-  safeTop: STORY_SAFE_TOP,
-  safeBottom: STORY_SAFE_BOTTOM,
-  marginX: 72,
-  header: Object.freeze({
-    logoX: 76,
-    logoY: 272,
-    logoSize: 100,
-    brandX: 200,
-    brandBaseline: 328,
-    taglineBaseline: 366,
-  }),
-  card: Object.freeze({
-    x: 72,
-    y: 406,
-    width: 936,
-    height: 1064,
-    radius: 48,
-    padding: 52,
-  }),
-  footer: Object.freeze({
-    x: 72,
-    y: 1504,
-    width: 936,
-    height: 136,
-    radius: 36,
-    paddingX: 36,
-    labelBaseline: 1548,
-    linkBaseline: 1602,
-  }),
-  messageLabel: Object.freeze({
-    top: 458,
-    height: 28,
-    fontSize: 22,
-    baseline: 480,
-    gap: 20,
+  maxWidth: 1080,
+  minWidth: 480,
+  maxHeight: 1920,
+  /** Maximum height as a fraction of width: at most 9:16 portrait. */
+  maxHeightRatio: 16 / 9,
+  padding: 56,
+  radius: 64,
+  logo: Object.freeze({
+    size: 64,
+    radius: 18,
+    gap: 28,
   }),
   message: Object.freeze({
-    top: 506,
     maxFontSize: 60,
-    minFontSize: 10,
-    lineHeightRatio: 1.32,
-  }),
-  reply: Object.freeze({
-    labelHeight: 24,
-    labelFontSize: 20,
-    labelGap: 10,
-    dividerGapAbove: 24,
-    dividerGapBelow: 18,
-    maxHeight: 300,
-    maxFontSize: 34,
-    minFontSize: 10,
+    minFontSize: 28,
     lineHeightRatio: 1.35,
   }),
 });
@@ -222,88 +179,103 @@ export function layoutFittedText(
   return last;
 }
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function maxBoxHeightForWidth(width) {
+  const { maxHeight, maxHeightRatio } = STORY_GEOMETRY;
+  return Math.min(maxHeight, Math.floor(width * maxHeightRatio));
+}
+
 /**
- * Lay out the message and optional reply inside the story card. All coordinates are
- * canvas pixels; important content is kept inside the 250px top/bottom story safe area.
+ * Lay out a compact, variable-size message box. The canvas has no outer background:
+ * its width/height are the box dimensions, and only pixels inside the rounded corners
+ * are opaque. Short messages get a narrower box; tall content widens up to maxWidth
+ * before the font auto-shrinks so the height never exceeds a 9:16 portrait ratio.
  */
-export function layoutStoryCard({ message, reply = "", measure }) {
-  const { card, messageLabel, message: messageSpec, reply: replySpec } = STORY_GEOMETRY;
-  const innerX = card.x + card.padding;
-  const innerWidth = card.width - card.padding * 2;
-  const innerTop = card.y + card.padding;
-  const innerBottom = card.y + card.height - card.padding;
-  const messageTop = innerTop + messageLabel.height + messageLabel.gap;
+export function layoutStoryCard({ message, measure }) {
+  const {
+    padding,
+    radius,
+    logo: logoSpec,
+    message: messageSpec,
+    minWidth,
+    maxWidth,
+    maxHeightRatio,
+  } = STORY_GEOMETRY;
 
-  const normalizedReply = normalizeText(reply);
-  let replyLayout = null;
-  let dividerY = null;
-  let replyLabelTop = null;
-  let replyLabelBaseline = null;
-  let replyTextTop = null;
-  let messageMaxHeight = innerBottom - messageTop;
+  const normalized = normalizeText(message);
+  // Measure each hard line without wrapping to find a natural content width.
+  const unwrapped = normalized
+    ? wrapText(normalized, { maxWidth: 1e9, fontSize: messageSpec.maxFontSize, measure })
+    : [];
+  const naturalLineWidth = unwrapped.reduce((max, line) => Math.max(max, line.width), 0);
+  const hasText = unwrapped.length > 0;
 
-  if (normalizedReply) {
-    const fittedReply = layoutFittedText(normalizedReply, {
-      maxWidth: innerWidth,
-      maxHeight: replySpec.maxHeight,
-      maxFontSize: replySpec.maxFontSize,
-      minFontSize: replySpec.minFontSize,
-      lineHeightRatio: replySpec.lineHeightRatio,
-      measure,
-    });
-    const replyLabelHeight = replySpec.labelHeight;
-    replyTextTop = innerBottom - fittedReply.height;
-    replyLabelTop = replyTextTop - replySpec.labelGap - replyLabelHeight;
-    replyLabelBaseline = replyLabelTop + replyLabelHeight / 2 + replySpec.labelFontSize * 0.33;
-    dividerY = replyLabelTop - replySpec.dividerGapAbove;
-    const messageBottom = dividerY - replySpec.dividerGapBelow;
-    messageMaxHeight = messageBottom - messageTop;
-    replyLayout = {
-      ...fittedReply,
-      top: replyTextTop,
-      left: innerX,
-      maxWidth: innerWidth,
-      maxHeight: replySpec.maxHeight,
-      labelTop: replyLabelTop,
-      labelBaseline: replyLabelBaseline,
-    };
+  let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
+
+  // If a multi-line message would be taller than its narrow box allows, widen the box
+  // (up to maxWidth) before shrinking the font.
+  const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
+  const heightAtMaxFont = hasText
+    ? padding * 2 + logoSpec.size + logoSpec.gap + unwrapped.length * maxLineHeight
+    : padding * 2 + logoSpec.size;
+  if (width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width)) {
+    width = Math.min(maxWidth, Math.max(width, Math.ceil(heightAtMaxFont / maxHeightRatio)));
   }
 
-  const fittedMessage = layoutFittedText(normalizeText(message), {
-    maxWidth: innerWidth,
-    maxHeight: messageMaxHeight,
+  const maxHeight = maxBoxHeightForWidth(width);
+  const contentWidth = width - padding * 2;
+  const textGap = hasText ? logoSpec.gap : 0;
+  const textTop = padding + logoSpec.size + textGap;
+  const availableTextHeight = maxHeight - textTop - padding;
+
+  let fittedMessage = layoutFittedText(normalized, {
+    maxWidth: contentWidth,
+    maxHeight: availableTextHeight,
     maxFontSize: messageSpec.maxFontSize,
     minFontSize: messageSpec.minFontSize,
     lineHeightRatio: messageSpec.lineHeightRatio,
     measure,
   });
 
+  // Emergency fallback for pathological input (for example, dozens of short hard
+  // lines): keep shrinking rather than overflowing or cutting text off. Normal
+  // messages stay at or above messageSpec.minFontSize.
+  if (!fittedMessage.fits) {
+    fittedMessage = layoutFittedText(normalized, {
+      maxWidth: contentWidth,
+      maxHeight: availableTextHeight,
+      maxFontSize: fittedMessage.fontSize,
+      minFontSize: 10,
+      lineHeightRatio: messageSpec.lineHeightRatio,
+      measure,
+    });
+  }
+
+  const height = Math.ceil(textTop + fittedMessage.height + padding);
+
   return {
-    innerX,
-    innerWidth,
-    innerTop,
-    innerBottom,
-    messageLabelTop: innerTop,
-    messageLabelBaseline: innerTop + messageLabel.height / 2 + messageLabel.fontSize * 0.33,
+    width,
+    height,
+    padding,
+    radius,
+    contentWidth,
+    maxHeight,
+    logo: {
+      x: width - padding - logoSpec.size,
+      y: padding,
+      size: logoSpec.size,
+      radius: logoSpec.radius,
+    },
     message: {
       ...fittedMessage,
-      top: messageTop,
-      left: innerX,
-      maxWidth: innerWidth,
-      maxHeight: messageMaxHeight,
+      top: textTop,
+      left: padding,
+      maxWidth: contentWidth,
+      maxHeight: availableTextHeight,
     },
-    reply: replyLayout,
-    dividerY,
-    fits: fittedMessage.fits && (!replyLayout || replyLayout.fits),
+    fits: fittedMessage.fits,
   };
-}
-
-/** Short display form of the owner's public send link for the footer of the card. */
-export function formatStoryLink(origin, handle) {
-  const base = String(origin || "")
-    .trim()
-    .replace(/^https?:\/\//i, "")
-    .replace(/\/+$/u, "");
-  const safeHandle = String(handle || "").trim();
-  return base ? `${base}/to/${safeHandle}` : `/to/${safeHandle}`;
 }

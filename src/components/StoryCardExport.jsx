@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isInAppBrowser } from "../lib/browser.js";
 import { createStoryCardBlob } from "../lib/storyCanvas.js";
-import { STORY_REPLY_MAX_CHARS } from "../lib/storyLayout.js";
 
 function canSharePng(blob, filename) {
   if (typeof navigator === "undefined" || typeof File === "undefined") return false;
@@ -20,7 +19,6 @@ function makeFilename(handle) {
 }
 
 export default function StoryCardExport({ message, handle, onClose }) {
-  const [reply, setReply] = useState("");
   const [blob, setBlob] = useState(null);
   const [previewUrl, setPreviewUrl] = useState("");
   const [previewLoading, setPreviewLoading] = useState(true);
@@ -38,15 +36,11 @@ export default function StoryCardExport({ message, handle, onClose }) {
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewError("");
+    setActionError("");
 
-    const timer = window.setTimeout(async () => {
+    (async () => {
       try {
-        const nextBlob = await createStoryCardBlob({
-          message,
-          reply,
-          handle,
-          origin: window.location.origin,
-        });
+        const nextBlob = await createStoryCardBlob({ message });
         if (cancelled) return;
         const nextUrl = URL.createObjectURL(nextBlob);
         if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
@@ -55,24 +49,22 @@ export default function StoryCardExport({ message, handle, onClose }) {
         setBlob(nextBlob);
         setPreviewLoading(false);
       } catch {
-        if (!cancelled) {
-          if (previewUrlRef.current) {
-            URL.revokeObjectURL(previewUrlRef.current);
-            previewUrlRef.current = "";
-          }
-          setPreviewUrl("");
-          setBlob(null);
-          setPreviewLoading(false);
-          setPreviewError("Couldn't create the story image in this browser.");
+        if (cancelled) return;
+        if (previewUrlRef.current) {
+          URL.revokeObjectURL(previewUrlRef.current);
+          previewUrlRef.current = "";
         }
+        setPreviewUrl("");
+        setBlob(null);
+        setPreviewLoading(false);
+        setPreviewError("Couldn't create the story image in this browser.");
       }
-    }, reply ? 140 : 0);
+    })();
 
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
     };
-  }, [message, reply, handle]);
+  }, [message]);
 
   useEffect(() => {
     return () => {
@@ -168,61 +160,38 @@ export default function StoryCardExport({ message, handle, onClose }) {
         </header>
 
         <div className="story-body">
-          <div className="story-preview-frame">
+          <div className="story-preview-column">
+            <div className="story-preview-frame">
+              {previewUrl ? (
+                <img
+                  className="story-preview-image"
+                  src={previewUrl}
+                  alt="Story card preview"
+                  draggable={false}
+                />
+              ) : previewError ? (
+                <div className="story-preview-placeholder story-preview-error">
+                  <span>Preview unavailable</span>
+                </div>
+              ) : (
+                <div className="story-preview-placeholder" aria-busy="true">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>Creating preview…</span>
+                </div>
+              )}
+              {previewLoading && previewUrl ? (
+                <div className="story-preview-updating" role="status">
+                  <span className="spinner" aria-hidden="true" />
+                  <span>Updating preview…</span>
+                </div>
+              ) : null}
+            </div>
             {previewUrl ? (
-              <img
-                className="story-preview-image"
-                src={previewUrl}
-                alt="Story card preview"
-                draggable={false}
-              />
-            ) : previewError ? (
-              <div className="story-preview-placeholder story-preview-error">
-                <span>Preview unavailable</span>
-              </div>
-            ) : (
-              <div className="story-preview-placeholder" aria-busy="true">
-                <span className="spinner" aria-hidden="true" />
-                <span>Creating preview…</span>
-              </div>
-            )}
-            {previewLoading && previewUrl ? (
-              <div className="story-preview-updating" role="status">
-                <span className="spinner" aria-hidden="true" />
-                <span>Updating preview…</span>
-              </div>
+              <p className="hint story-preview-meta">PNG with transparent background</p>
             ) : null}
           </div>
 
           <div className="story-controls">
-            <div className="field">
-              <label className="field-label" htmlFor="story-reply">
-                Optional reply
-              </label>
-              <textarea
-                id="story-reply"
-                className="textarea story-reply"
-                rows={2}
-                maxLength={STORY_REPLY_MAX_CHARS}
-                value={reply}
-                onChange={(event) => {
-                  setReply(event.target.value);
-                  if (actionError) setActionError("");
-                }}
-                placeholder="Add your answer under the message…"
-                disabled={actionBusy === "share"}
-                aria-describedby="story-reply-hint"
-              />
-              <div className="field-meta">
-                <span className="hint" id="story-reply-hint">
-                  Shown under the message. Not saved.
-                </span>
-                <span className="counter">
-                  {reply.length}/{STORY_REPLY_MAX_CHARS}
-                </span>
-              </div>
-            </div>
-
             {previewError ? (
               <p className="form-error" role="alert">
                 {previewError}
@@ -286,7 +255,7 @@ export default function StoryCardExport({ message, handle, onClose }) {
             ) : null}
 
             <p className="hint story-privacy">
-              Created on this device. Your message and reply are never uploaded.
+              Created on this device. Your message is never uploaded.
             </p>
           </div>
         </div>

@@ -5,8 +5,8 @@ Anonymous-message inbox PWA. This repo implements the **sending side** (roadmap 
 a submit API with Turnstile + rate limits, and a daily cleanup cron — **roadmap
 step 2**: invite-only owner setup at `/setup`, recovery at `/recover`, and an inbox
 with in-browser decryption, key reset and deletion at `/inbox` — and the **story-card
-export** part of roadmap step 3: a 1080x1920 PNG "Share as story" export rendered
-entirely on the owner's device.
+export** part of roadmap step 3: a transparent, variable-size message-box PNG
+"Share as story" export rendered entirely on the owner's device.
 
 Web push alerts and PWA install are **not built yet**.
 
@@ -110,10 +110,10 @@ background remains.
   `/recover`.
 - **End-to-end encryption in the browser** (`src/lib/crypto.js`): plaintext and keys
   never leave the device. The server only ever sees the ciphertext envelope.
-- **Story cards never leave the device to be made.** The inbox message and optional
-  owner reply are drawn to an off-screen `<canvas>` and exported locally as a PNG.
-  No message or reply bytes are sent to the Worker or any other server; only the
-  same-origin Gecret logo image is loaded for the card header.
+- **Story cards never leave the device to be made.** The inbox message is drawn to an
+  off-screen `<canvas>` and exported locally as a transparent PNG. No message bytes
+  are sent to the Worker or any other server; only the same-origin Gecret logo image
+  is loaded for the card.
 - **Strict headers**: CSP (only `'self'` + `https://challenges.cloudflare.com` for
   Turnstile, plus `blob:` in `img-src` so the local story-card preview can display
   its object URL), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
@@ -185,19 +185,24 @@ Each decrypted message in `/inbox` has a **Share as story** button. It lazy-load
 `src/components/StoryCardExport.jsx` (a separate Vite chunk, so the public send page
 and inbox bundle stay small) and works entirely in the owner's browser:
 
-- Draws a **1080x1920** dark G-Chat-style PNG on `<canvas>` with the Gecret logo, the
-  message in a card and the owner's send link (`<host>/to/<handle>`) in the footer.
-  All important content stays inside the 250px top/bottom safe area that Instagram
-  covers. No web fonts or third-party assets are used — only the system font stack and
-  the same-origin logo.
+- Draws **only the message box** as a transparent PNG on `<canvas>`: there is no
+  full-screen background, footer, send link or reply field. Pixels outside the rounded
+  corners are fully transparent.
+- **Sizes the image to the message.** Width is calculated from the content between
+  `480px` and `1080px` (short messages get a narrower box), while height follows the
+  wrapped text with even `56px` padding and no large unused area. Height is capped at
+  a 9:16 portrait ratio (`1920px` at `1080px` wide).
+- A small Gecret logo sits in the top-right corner inside the box; the message starts
+  below it, so the text never overlaps the logo.
 - Wraps and auto-sizes text using `Intl.Segmenter` grapheme clusters, so emoji ZWJ
   sequences, flags, Malayalam combining clusters and Manglish text are never split.
-  Hard line breaks, blank lines and very long unbroken words are handled, and a
-  1000-character message fits without cutting anything off (text shrinks as needed).
-- Offers an **Optional reply** textarea (up to 280 characters). The owner's answer is
-  drawn under the message with an `OWNER'S REPLY` label. It exists only in component
-  state, is never stored and is discarded when the preview closes.
-- Shows the generated PNG as a **preview first**. If `navigator.share` supports PNG
+  Hard line breaks, blank lines and very long unbroken words are handled. A
+  1000-character message (English, Manglish, Malayalam or emoji) fits inside the 9:16
+  limit without cutting anything off; text shrinks down to a readable minimum only
+  when needed. No web fonts or third-party assets are used — only the system font
+  stack and the same-origin logo.
+- Shows the generated PNG as a **preview first**, on a checkerboard backdrop so its
+  real shape and transparent corners are visible. If `navigator.share` supports PNG
   files (`navigator.canShare({ files })`), the primary button opens the share sheet
   with a `gecret-story-<handle>.png` `File`; otherwise it offers a PNG download
   (with a download fallback next to the share button). In detected in-app browsers
@@ -225,14 +230,14 @@ src/lib/recovery.js       key/login generation, gr1 recovery codes, non-extracta
 src/lib/ownerApi.js       shared Authorization header + new-login-key probe helpers
 src/lib/browser.js        in-app browser detection for setup warnings and story fallback
 src/lib/session.js        IndexedDB session storage (private CryptoKey + login key)
-src/lib/storyLayout.js    grapheme wrapping, auto-size and story-card geometry (pure)
-src/lib/storyCanvas.js    local 1080x1920 canvas renderer + PNG blob export
+src/lib/storyLayout.js    grapheme wrapping, auto-size and variable message-box geometry (pure)
+src/lib/storyCanvas.js    local transparent message-box canvas renderer + PNG blob export
 src/pages/SendPage.jsx    /to/:handle send form + sent screen
 src/pages/SetupPage.jsx   /setup invite-only owner setup + recovery confirmation (lazy chunk)
 src/pages/RecoverPage.jsx /recover new-device recovery (lazy chunk)
 src/pages/InboxPage.jsx   /inbox login, decryption, delete, reset keys, story export (lazy chunk)
 src/components/RecoveryDetails.jsx  handle + recovery code display/copy block
-src/components/StoryCardExport.jsx story preview, optional reply, share/download/long-press
+src/components/StoryCardExport.jsx story preview, share/download/long-press
 src/components/Turnstile.jsx  explicit Turnstile widget loader
 src/config.js             public build-time config (sitekey, G-Chat URL)
 src/styles.css            dark, mobile-first G-Chat-style theme
@@ -541,10 +546,11 @@ matching. `test/recovery.test.js` covers owner key/login generation, `gr1` recov
 code round trips, non-extractable key restoration, decryption after recovery and
 rejection of wrong/malformed codes. `test/browser.test.js` covers in-app browser
 detection. `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering,
-hard line breaks, word/very-long-word wrapping, auto-sizing, 1000-character English,
-Manglish, Malayalam and emoji messages, optional-reply fitting within the story safe
-area and send-link formatting. `test/worker.test.js` covers strict base64 decoding, submission envelope
-validation and the UTC day/retention helpers. `test/worker-inbox.test.js` covers inbox
+hard line breaks, word/very-long-word wrapping, auto-sizing, compact/variable box
+dimensions, logo placement, the 9:16 height cap, 1000-character English, Manglish,
+Malayalam and emoji messages, and no-truncation/no-overlap checks.
+`test/worker.test.js` covers strict base64 decoding, submission envelope validation
+and the UTC day/retention helpers. `test/worker-inbox.test.js` covers inbox
 authentication (including the uniform 401 for wrong handle/key and revoked owners),
 owner isolation on reads and deletes, cursor pagination/newest-first ordering,
 failed-login HMAC rate limiting without storing raw IPs, setup payload validation,

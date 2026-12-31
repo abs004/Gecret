@@ -891,23 +891,45 @@ body {
   align-items: start;
 }
 
+.story-preview-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .story-preview-frame {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 220px;
+  width: 100%;
+  min-height: 200px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background-color: #171d26;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.07) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.07) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.07) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.07) 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  overflow: hidden;
 }
 
 .story-preview-image {
   display: block;
-  width: 100%;
-  max-width: 300px;
+  width: auto;
   height: auto;
-  border-radius: 18px;
-  border: 1px solid var(--border);
-  background: #090b0f;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+  max-width: 100%;
+  max-height: min(60vh, 540px);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.45));
   -webkit-touch-callout: default;
   user-select: none;
 }
@@ -919,11 +941,11 @@ body {
   justify-content: center;
   gap: 10px;
   width: 100%;
-  max-width: 300px;
-  aspect-ratio: 9 / 16;
+  min-height: 180px;
+  padding: 16px;
   border: 1px dashed var(--border);
-  border-radius: 18px;
-  background: var(--card-2);
+  border-radius: 12px;
+  background: rgba(9, 11, 15, 0.72);
   color: var(--muted);
   font-size: 14px;
 }
@@ -931,6 +953,11 @@ body {
 .story-preview-error {
   border-style: solid;
   color: var(--danger);
+}
+
+.story-preview-meta {
+  margin: 0;
+  text-align: center;
 }
 
 .story-preview-updating {
@@ -960,10 +987,6 @@ body {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-}
-
-.story-reply {
-  min-height: 76px;
 }
 
 .story-actions {
@@ -997,9 +1020,8 @@ body {
     gap: 16px;
   }
 
-  .story-preview-image,
-  .story-preview-placeholder {
-    max-width: 220px;
+  .story-preview-image {
+    max-height: min(45vh, 420px);
   }
 }
 

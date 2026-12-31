@@ -2,8 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   STORY_GEOMETRY,
-  STORY_REPLY_MAX_CHARS,
-  formatStoryLink,
   layoutFittedText,
   layoutStoryCard,
   segmentGraphemes,
@@ -21,11 +19,25 @@ function nonWhitespace(text) {
 }
 
 const FITTED_OPTIONS = {
-  maxWidth: 832,
-  maxHeight: 912,
-  maxFontSize: 60,
-  minFontSize: 10,
-  lineHeightRatio: 1.32,
+  maxWidth: STORY_GEOMETRY.maxWidth - STORY_GEOMETRY.padding * 2,
+  maxHeight:
+    STORY_GEOMETRY.maxHeight -
+    STORY_GEOMETRY.padding * 2 -
+    STORY_GEOMETRY.logo.size -
+    STORY_GEOMETRY.logo.gap,
+  maxFontSize: STORY_GEOMETRY.message.maxFontSize,
+  minFontSize: STORY_GEOMETRY.message.minFontSize,
+  lineHeightRatio: STORY_GEOMETRY.message.lineHeightRatio,
+};
+
+const LONG_SAMPLES = {
+  english: "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(30).slice(0, 1000),
+  manglish:
+    "ente jeevithathile ettavum valiya sandosham ninne kandappol thanne anu. ".repeat(30).slice(0, 1000),
+  malayalam:
+    "മലയാളം അക്ഷരങ്ങളും ചിഹ്നങ്ങളും കൂട്ടിച്ചേർത്ത ഒരു നീണ്ട സന്ദേശം. ".repeat(30).slice(0, 1000),
+  emoji: "😀".repeat(500), // 1000 UTF-16 code units, 500 grapheme clusters
+  unbroken: "W".repeat(1000), // worst-case wide unbroken text
 };
 
 test("segmentGraphemes keeps emoji sequences, flags and Indic clusters together", () => {
@@ -83,74 +95,110 @@ test("layoutFittedText picks the largest fitting size and keeps all text", () =>
   assert.equal(short.fontSize, FITTED_OPTIONS.maxFontSize);
   assert.equal(short.fits, true);
 
-  const message = `${"Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(30)}`.slice(
-    0,
-    1000,
-  );
+  const message = LONG_SAMPLES.english;
   const fitted = layoutFittedText(message, { ...FITTED_OPTIONS, measure });
   assert.equal(fitted.fits, true);
   assert.ok(fitted.height <= FITTED_OPTIONS.maxHeight + 0.01);
   assert.ok(fitted.fontSize < FITTED_OPTIONS.maxFontSize);
-  assert.equal(fitted.lines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim(), message.trim());
+  assert.equal(
+    fitted.lines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim(),
+    message.trim(),
+  );
 });
 
-test("a 1000-character message fits for English, Manglish, Malayalam and emoji", () => {
-  const wideMeasure = makeMeasure(1);
-  const samples = [
-    "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(30).slice(0, 1000),
-    "ente jeevithathile ettavum valiya sandosham ninne kandappol thanne anu. ".repeat(30).slice(0, 1000),
-    "മലയാളം അക്ഷരങ്ങളും ചിഹ്നങ്ങളും കൂട്ടിച്ചേർത്ത ഒരു നീണ്ട സന്ദേശം. ".repeat(30).slice(0, 1000),
-    "😀".repeat(500), // 1000 UTF-16 code units, 500 grapheme clusters
-    "W".repeat(1000), // worst-case wide unbroken text
-  ];
+test("short messages use a compact narrower box with the logo at the top right", () => {
+  const story = layoutStoryCard({ message: "Hi!", measure: makeMeasure() });
 
-  for (const sample of samples) {
-    const layout = layoutFittedText(sample, { ...FITTED_OPTIONS, measure: wideMeasure });
-    assert.equal(layout.fits, true, `fits ${sample.slice(0, 20)}`);
-    assert.ok(layout.height <= FITTED_OPTIONS.maxHeight + 0.01);
-    assert.equal(nonWhitespace(layout.lines.map((line) => line.text).join("")), nonWhitespace(sample));
+  assert.equal(story.width, STORY_GEOMETRY.minWidth);
+  assert.equal(story.message.fontSize, STORY_GEOMETRY.message.maxFontSize);
+  assert.equal(story.message.lines.length, 1);
+  assert.equal(
+    story.height,
+    STORY_GEOMETRY.padding * 2 +
+      STORY_GEOMETRY.logo.size +
+      STORY_GEOMETRY.logo.gap +
+      story.message.lineHeight,
+  );
+  assert.ok(story.height < 400);
+
+  assert.equal(story.logo.size, STORY_GEOMETRY.logo.size);
+  assert.equal(story.logo.x, story.width - STORY_GEOMETRY.padding - STORY_GEOMETRY.logo.size);
+  assert.equal(story.logo.y, STORY_GEOMETRY.padding);
+  assert.ok(story.logo.x >= STORY_GEOMETRY.padding);
+
+  // The logo row sits above the message, so the text never overlaps the logo.
+  assert.ok(story.message.top >= story.logo.y + story.logo.size + STORY_GEOMETRY.logo.gap);
+  assert.equal(story.message.left, STORY_GEOMETRY.padding);
+  assert.equal(story.message.maxWidth, story.width - STORY_GEOMETRY.padding * 2);
+  assert.equal(story.message.top + story.message.height + STORY_GEOMETRY.padding, story.height);
+});
+
+test("longer messages widen the box while height follows the text", () => {
+  const measure = makeMeasure(0.6);
+  const medium = layoutStoryCard({ message: "Hello there!", measure });
+  assert.equal(medium.message.lines.length, 1);
+  assert.ok(medium.width > STORY_GEOMETRY.minWidth);
+  assert.ok(medium.width < STORY_GEOMETRY.maxWidth);
+
+  const wide = layoutStoryCard({
+    message:
+      "This is a much longer message that needs to wrap across multiple lines inside the widest box.",
+    measure,
+  });
+  assert.equal(wide.width, STORY_GEOMETRY.maxWidth);
+  assert.ok(wide.message.lines.length > 1);
+  assert.equal(wide.message.top + wide.message.height + STORY_GEOMETRY.padding, wide.height);
+  assert.ok(wide.height <= Math.floor(wide.width * STORY_GEOMETRY.maxHeightRatio));
+});
+
+test("multi-line short lines widen the box instead of exceeding 9:16", () => {
+  const message = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
+  const story = layoutStoryCard({ message, measure: makeMeasure(0.6) });
+
+  assert.ok(story.width > STORY_GEOMETRY.minWidth);
+  assert.ok(story.width <= STORY_GEOMETRY.maxWidth);
+  assert.equal(story.message.fontSize, STORY_GEOMETRY.message.maxFontSize);
+  assert.ok(story.height <= Math.floor(story.width * STORY_GEOMETRY.maxHeightRatio));
+  assert.equal(story.message.lines.length, 20);
+});
+
+test("a 1000-character message fits inside a 9:16 box for every script and emoji", () => {
+  const wideMeasure = makeMeasure(1);
+  for (const [name, sample] of Object.entries(LONG_SAMPLES)) {
+    const story = layoutStoryCard({ message: sample, measure: wideMeasure });
+    assert.equal(story.fits, true, `fits ${name}`);
+    assert.equal(story.width, STORY_GEOMETRY.maxWidth, `width ${name}`);
+    assert.ok(
+      story.height <= Math.floor(story.width * STORY_GEOMETRY.maxHeightRatio),
+      `height limit ${name}`,
+    );
+    assert.ok(story.height <= STORY_GEOMETRY.maxHeight, `max height ${name}`);
+    assert.ok(story.message.fontSize >= STORY_GEOMETRY.message.minFontSize, `readable ${name}`);
+    assert.ok(story.message.height <= story.message.maxHeight + 0.01, `text height ${name}`);
+    assert.ok(story.message.top >= story.logo.y + story.logo.size + STORY_GEOMETRY.logo.gap);
+    assert.equal(
+      story.message.top + story.message.height + STORY_GEOMETRY.padding,
+      story.height,
+      `even padding ${name}`,
+    );
+    assert.equal(
+      nonWhitespace(story.message.lines.map((line) => line.text).join("")),
+      nonWhitespace(sample),
+      `no truncation ${name}`,
+    );
   }
 });
 
-test("layoutStoryCard fits a 1000-character message with a 280-character reply and stays in the safe area", () => {
-  const message = "W".repeat(1000);
-  const reply = "R".repeat(STORY_REPLY_MAX_CHARS);
-  const story = layoutStoryCard({ message, reply, measure: makeMeasure(1) });
-
-  assert.equal(story.fits, true);
-  assert.ok(story.reply);
-  assert.ok(story.message.height <= story.message.maxHeight + 0.01);
-  assert.ok(
-    story.message.top + story.message.height <=
-      story.dividerY - STORY_GEOMETRY.reply.dividerGapBelow + 0.01,
-  );
-  assert.ok(story.reply.height <= story.reply.maxHeight + 0.01);
-  assert.ok(story.reply.top + story.reply.height <= story.innerBottom + 0.01);
-  assert.ok(story.message.top >= STORY_GEOMETRY.safeTop);
-  assert.ok(story.innerBottom <= STORY_GEOMETRY.safeBottom);
-
-  assert.ok(STORY_GEOMETRY.header.logoY >= STORY_GEOMETRY.safeTop);
-  assert.ok(STORY_GEOMETRY.footer.y >= STORY_GEOMETRY.safeTop);
-  assert.ok(
-    STORY_GEOMETRY.footer.y + STORY_GEOMETRY.footer.height <= STORY_GEOMETRY.safeBottom,
-  );
-  assert.equal(nonWhitespace(story.message.lines.map((line) => line.text).join("")), message);
-  assert.equal(nonWhitespace(story.reply.lines.map((line) => line.text).join("")), reply);
-});
-
-test("without a reply the message uses the full card height", () => {
-  const measure = makeMeasure();
-  const story = layoutStoryCard({ message: "Hello", reply: "   ", measure });
-  assert.equal(story.reply, null);
-  assert.equal(story.dividerY, null);
-  assert.equal(story.message.maxHeight, story.innerBottom - story.message.top);
-});
-
-test("formatStoryLink shows the owner's send link without a scheme", () => {
-  assert.equal(
-    formatStoryLink("https://gecret.gecapps.workers.dev/", "alice"),
-    "gecret.gecapps.workers.dev/to/alice",
-  );
-  assert.equal(formatStoryLink("http://localhost:8787", "alice"), "localhost:8787/to/alice");
-  assert.equal(formatStoryLink("", "alice"), "/to/alice");
+test("1000-character prose stays readable with normal-width text", () => {
+  const measure = makeMeasure(0.62);
+  for (const [name, sample] of Object.entries(LONG_SAMPLES)) {
+    const story = layoutStoryCard({ message: sample, measure });
+    assert.equal(story.fits, true, `fits ${name}`);
+    assert.ok(story.message.fontSize >= 40, `${name} font size ${story.message.fontSize}`);
+    assert.ok(story.height <= Math.floor(story.width * STORY_GEOMETRY.maxHeightRatio));
+    assert.equal(
+      nonWhitespace(story.message.lines.map((line) => line.text).join("")),
+      nonWhitespace(sample),
+    );
+  }
 });
