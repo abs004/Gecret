@@ -4,7 +4,14 @@
  * No message content leaves the page. The only network request is the same-origin
  * Gecret logo asset. Fonts are system fonts only (no web fonts).
  */
-import { STORY_FONT_STACK, STORY_FONT_WEIGHT, layoutStoryCard } from "./storyLayout.js";
+import {
+  STORY_FONT_STACK,
+  STORY_FONT_WEIGHT,
+  layoutStoryCard,
+  layoutStoryParts,
+  splitStoryMessage,
+} from "./storyLayout.js";
+import { DEFAULT_STORY_THEME_ID, getStoryTheme } from "./storyThemes.js";
 
 const LOGO_SRC = "/assets/gecret-logo-256.webp";
 let logoPromise = null;
@@ -34,7 +41,7 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-function drawLogo(ctx, logo, box) {
+function drawLogo(ctx, logo, box, theme) {
   ctx.save();
   roundedRectPath(ctx, box.x, box.y, box.size, box.size, box.radius);
   if (logo) {
@@ -50,9 +57,35 @@ function drawLogo(ctx, logo, box) {
     ctx.fillText("G", box.x + box.size / 2, box.y + box.size / 2 + 3);
   }
   ctx.restore();
+
+  // A small ring keeps the centred logo distinct on every background.
+  ctx.save();
+  ctx.strokeStyle = theme.logoRing;
+  ctx.lineWidth = 3;
+  roundedRectPath(
+    ctx,
+    box.x + 1.5,
+    box.y + 1.5,
+    box.size - 3,
+    box.size - 3,
+    Math.max(0, box.radius - 1.5),
+  );
+  ctx.stroke();
+  ctx.restore();
 }
 
-function drawMessageBox(ctx, story, logo) {
+function drawMarker(ctx, marker, theme) {
+  if (!marker) return;
+  ctx.save();
+  ctx.fillStyle = theme.marker;
+  ctx.font = `600 ${marker.fontSize}px ${STORY_FONT_STACK}`;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(marker.text, marker.x, marker.y);
+  ctx.restore();
+}
+
+function drawMessageBox(ctx, story, logo, theme) {
   const { width, height, radius, message } = story;
 
   ctx.clearRect(0, 0, width, height);
@@ -60,27 +93,30 @@ function drawMessageBox(ctx, story, logo) {
   // Fill only the rounded box. Pixels outside the corners stay fully transparent.
   ctx.save();
   const fill = ctx.createLinearGradient(0, 0, 0, height);
-  fill.addColorStop(0, "#111821");
-  fill.addColorStop(1, "#0a0e14");
+  const lastStop = Math.max(1, theme.background.length - 1);
+  theme.background.forEach((color, index) => {
+    fill.addColorStop(index / lastStop, color);
+  });
   ctx.fillStyle = fill;
   roundedRectPath(ctx, 0, 0, width, height, radius);
   ctx.fill();
   ctx.restore();
 
   ctx.save();
-  ctx.strokeStyle = "#263243";
+  ctx.strokeStyle = theme.border;
   ctx.lineWidth = 2;
   roundedRectPath(ctx, 1, 1, width - 2, height - 2, Math.max(0, radius - 1));
   ctx.stroke();
   ctx.restore();
 
-  drawLogo(ctx, logo, story.logo);
+  drawLogo(ctx, logo, story.logo, theme);
+  drawMarker(ctx, story.marker, theme);
 
   if (message.lines.length > 0) {
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = "#e6edf5";
+    ctx.fillStyle = theme.text;
     ctx.font = `${STORY_FONT_WEIGHT} ${message.fontSize}px ${STORY_FONT_STACK}`;
     let y = message.top;
     for (const line of message.lines) {
@@ -99,18 +135,33 @@ function createCanvasMeasure(ctx) {
   };
 }
 
+function canvasToBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error("Couldn't encode the story image."));
+    }, "image/png");
+  });
+}
+
 /**
- * Render the message box to a transparent PNG Blob in the browser. Kept free of
- * network uploads: the message is only passed to local canvas text drawing.
+ * Render one normal message card, or all split parts when split is requested.
+ * Returns an array of transparent PNG Blobs. Kept free of network uploads: the
+ * message is only passed to local canvas text drawing.
  */
-export async function createStoryCardBlob({ message }) {
+export async function createStoryBlobs({
+  message,
+  split = false,
+  themeId = DEFAULT_STORY_THEME_ID,
+}) {
   if (typeof document === "undefined") {
     throw new Error("Story cards can only be rendered in a browser.");
   }
+  const theme = getStoryTheme(themeId);
 
-  const canvas = document.createElement("canvas");
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas is unavailable.");
+  const measureCanvas = document.createElement("canvas");
+  const measureCtx = measureCanvas.getContext("2d");
+  if (!measureCtx) throw new Error("Canvas is unavailable.");
 
   const [logo] = await Promise.all([
     loadStoryLogo(),
@@ -119,18 +170,35 @@ export async function createStoryCardBlob({ message }) {
       : Promise.resolve(),
   ]);
 
-  const measure = createCanvasMeasure(ctx);
-  const story = layoutStoryCard({ message, measure });
+  const measure = createCanvasMeasure(measureCtx);
+  let stories;
+  if (split) {
+    const parts = splitStoryMessage(message);
+    stories =
+      parts.length > 1
+        ? layoutStoryParts(parts, { measure })
+        : [layoutStoryCard({ message, measure })];
+  } else {
+    stories = [layoutStoryCard({ message, measure })];
+  }
 
-  // Setting the dimensions resets context state; drawMessageBox configures it again.
-  canvas.width = story.width;
-  canvas.height = story.height;
-  drawMessageBox(ctx, story, logo);
+  const blobs = [];
+  for (const story of stories) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable.");
 
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(new Error("Couldn't encode the story image."));
-    }, "image/png");
-  });
+    // Setting the dimensions resets context state; drawMessageBox configures it again.
+    canvas.width = story.width;
+    canvas.height = story.height;
+    drawMessageBox(ctx, story, logo, theme);
+    blobs.push(await canvasToBlob(canvas));
+  }
+  return blobs;
+}
+
+/** Backwards-compatible single-card helper. */
+export async function createStoryCardBlob({ message }) {
+  const [blob] = await createStoryBlobs({ message });
+  return blob;
 }

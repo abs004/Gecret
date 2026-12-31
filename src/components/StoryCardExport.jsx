@@ -1,36 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isInAppBrowser } from "../lib/browser.js";
-import { createStoryCardBlob } from "../lib/storyCanvas.js";
+import { createStoryBlobs } from "../lib/storyCanvas.js";
+import { makeStoryFilename, runSequentialDownloads, waitForDownloadDelay } from "../lib/storyDownload.js";
+import { isLongStoryMessage } from "../lib/storyLayout.js";
+import {
+  STORY_THEMES,
+  getStoryThemeStorage,
+  readStoredStoryTheme,
+  writeStoredStoryTheme,
+} from "../lib/storyThemes.js";
 
-function canSharePng(blob, filename) {
+function canShareFiles(files) {
   if (typeof navigator === "undefined" || typeof File === "undefined") return false;
   if (typeof navigator.share !== "function" || typeof navigator.canShare !== "function") return false;
+  if (!Array.isArray(files) || files.length === 0) return false;
   try {
-    const file = new File([blob], filename, { type: "image/png" });
-    return Boolean(navigator.canShare({ files: [file] }));
+    return Boolean(navigator.canShare({ files }));
   } catch {
     return false;
   }
 }
 
-function makeFilename(handle) {
-  const safeHandle = String(handle || "owner").replace(/[^a-z0-9_-]/gi, "");
-  return `gecret-story-${safeHandle || "owner"}.png`;
-}
-
 export default function StoryCardExport({ message, handle, onClose }) {
-  const [blob, setBlob] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState("");
+  const [blobs, setBlobs] = useState([]);
+  const [previewUrls, setPreviewUrls] = useState([]);
+  const [previewSplit, setPreviewSplit] = useState(null);
+  const [previewTheme, setPreviewTheme] = useState(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [actionBusy, setActionBusy] = useState(null); // null | "share"
-  const previewUrlRef = useRef("");
+  const [actionBusy, setActionBusy] = useState(null); // null | "share" | "share-all" | "share-N" | "download-all"
+  const [downloadProgress, setDownloadProgress] = useState(null); // { current, total } | null
+  const [splitEnabled, setSplitEnabled] = useState(false);
+  const [themeId, setThemeId] = useState(() => readStoredStoryTheme(getStoryThemeStorage()));
+  const previewUrlsRef = useRef([]);
+  const activeAnchorsRef = useRef(new Set());
+  const anchorTimersRef = useRef(new Set());
+  const downloadAbortRef = useRef(null);
+  const downloadInFlightRef = useRef(false);
   const closeButtonRef = useRef(null);
   const inApp = useMemo(
     () => isInAppBrowser(typeof navigator === "undefined" ? "" : navigator.userAgent),
     [],
   );
+  const canSplit = useMemo(() => isLongStoryMessage(message), [message]);
+  const splitActive = canSplit && splitEnabled;
 
   useEffect(() => {
     let cancelled = false;
@@ -40,22 +54,24 @@ export default function StoryCardExport({ message, handle, onClose }) {
 
     (async () => {
       try {
-        const nextBlob = await createStoryCardBlob({ message });
+        const nextBlobs = await createStoryBlobs({ message, split: splitActive, themeId });
         if (cancelled) return;
-        const nextUrl = URL.createObjectURL(nextBlob);
-        if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = nextUrl;
-        setPreviewUrl(nextUrl);
-        setBlob(nextBlob);
+        const nextUrls = nextBlobs.map((blob) => URL.createObjectURL(blob));
+        for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+        previewUrlsRef.current = nextUrls;
+        setPreviewUrls(nextUrls);
+        setBlobs(nextBlobs);
+        setPreviewSplit(splitActive);
+        setPreviewTheme(themeId);
         setPreviewLoading(false);
       } catch {
         if (cancelled) return;
-        if (previewUrlRef.current) {
-          URL.revokeObjectURL(previewUrlRef.current);
-          previewUrlRef.current = "";
-        }
-        setPreviewUrl("");
-        setBlob(null);
+        for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+        previewUrlsRef.current = [];
+        setPreviewUrls([]);
+        setBlobs([]);
+        setPreviewSplit(null);
+        setPreviewTheme(null);
         setPreviewLoading(false);
         setPreviewError("Couldn't create the story image in this browser.");
       }
@@ -64,14 +80,18 @@ export default function StoryCardExport({ message, handle, onClose }) {
     return () => {
       cancelled = true;
     };
-  }, [message]);
+  }, [message, splitActive, themeId]);
 
   useEffect(() => {
     return () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = "";
-      }
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
+      for (const timer of anchorTimersRef.current) clearTimeout(timer);
+      anchorTimersRef.current.clear();
+      for (const anchor of activeAnchorsRef.current) anchor.remove();
+      activeAnchorsRef.current.clear();
+      for (const url of previewUrlsRef.current) URL.revokeObjectURL(url);
+      previewUrlsRef.current = [];
     };
   }, []);
 
@@ -89,41 +109,128 @@ export default function StoryCardExport({ message, handle, onClose }) {
     };
   }, [onClose]);
 
-  const filename = makeFilename(handle);
-  const previewReady = Boolean(blob && previewUrl && !previewLoading && !previewError);
-  const shareSupported = Boolean(blob && canSharePng(blob, filename));
-  const showLongPressHint = inApp && (!shareSupported || Boolean(actionError));
+  const pageCount = blobs.length;
+  const previewModeMatches = previewSplit === splitActive;
+  const previewReady = Boolean(
+    blobs.length > 0 &&
+      previewUrls.length === blobs.length &&
+      !previewLoading &&
+      !previewError &&
+      previewModeMatches &&
+      previewTheme === themeId,
+  );
+  // Keep action buttons visible (but disabled) while only the colour regenerates.
+  const showActions = !previewError && blobs.length > 0 && previewModeMatches;
+  const files = useMemo(() => {
+    if (blobs.length === 0) return [];
+    return blobs.map(
+      (blob, index) =>
+        new File([blob], makeStoryFilename(handle, index, blobs.length), { type: "image/png" }),
+    );
+  }, [blobs, handle]);
+  const shareAllCapable = pageCount > 1 && canShareFiles(files);
+  const shareSingleCapable = files.length > 0 && canShareFiles(files.slice(0, 1));
+  const shareAllSupported = previewReady && shareAllCapable;
+  const shareSingleSupported = previewReady && shareSingleCapable;
+  const shareAnySupported = shareAllSupported || shareSingleSupported;
+  const showLongPressHint = inApp && previewReady && (!shareAnySupported || Boolean(actionError));
 
-  async function shareStory() {
-    if (!blob || actionBusy) return;
+  function selectTheme(nextThemeId) {
+    if (actionBusy !== null || nextThemeId === themeId) return;
+    setThemeId(nextThemeId);
+    writeStoredStoryTheme(nextThemeId, getStoryThemeStorage());
+  }
+
+  async function shareFiles(targetFiles, busyKey) {
+    if (!previewReady || !targetFiles.length || actionBusy !== null) return;
     setActionError("");
-    setActionBusy("share");
+    setActionBusy(busyKey);
     try {
-      const file = new File([blob], filename, { type: "image/png" });
-      await navigator.share({ files: [file], title: "Gecret story" });
+      await navigator.share({ files: targetFiles, title: "Gecret story" });
     } catch (error) {
       if (!error || error.name !== "AbortError") {
-        setActionError("Couldn't open the share sheet. You can download the image instead.");
+        setActionError(
+          targetFiles.length > 1
+            ? "Couldn't open the share sheet. You can download the images instead."
+            : "Couldn't open the share sheet. You can download the image instead.",
+        );
       }
     } finally {
       setActionBusy(null);
     }
   }
 
-  function downloadStory() {
-    if (!blob || !previewUrl || actionBusy) return;
+  function triggerDownload(url, filename) {
+    if (!url || !filename) throw new Error("Missing download part");
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = "noopener";
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    activeAnchorsRef.current.add(anchor);
+    try {
+      anchor.click();
+    } catch (error) {
+      activeAnchorsRef.current.delete(anchor);
+      anchor.remove();
+      throw error;
+    }
+    // Keep the anchor and object URL alive so the browser can start the download.
+    const timer = setTimeout(() => {
+      anchorTimersRef.current.delete(timer);
+      activeAnchorsRef.current.delete(anchor);
+      anchor.remove();
+    }, 1500);
+    anchorTimersRef.current.add(timer);
+  }
+
+  function downloadPart(index) {
+    if (!previewReady || actionBusy || !previewUrls[index] || !files[index]) return;
     setActionError("");
     try {
-      const anchor = document.createElement("a");
-      anchor.href = previewUrl;
-      anchor.download = filename;
-      anchor.rel = "noopener";
-      anchor.style.display = "none";
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
+      triggerDownload(previewUrls[index], files[index].name);
     } catch {
       setActionError("Couldn't start the download. Long-press the preview image to save it.");
+    }
+  }
+
+  async function downloadAll() {
+    if (!previewReady || actionBusy !== null || downloadInFlightRef.current) return;
+    if (files.length === 0 || previewUrls.length !== files.length) return;
+
+    downloadInFlightRef.current = true;
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setActionError("");
+    setActionBusy("download-all");
+    setDownloadProgress({ current: 1, total: files.length });
+    const parts = files.map((file, index) => ({
+      url: previewUrls[index],
+      name: file.name,
+    }));
+
+    try {
+      await runSequentialDownloads({
+        parts,
+        onProgress: ({ current, total }) => {
+          if (!controller.signal.aborted) setDownloadProgress({ current, total });
+        },
+        isCancelled: () => controller.signal.aborted,
+        wait: (ms) => waitForDownloadDelay(ms, controller.signal),
+        trigger: (part) => triggerDownload(part.url, part.name),
+      });
+    } catch {
+      if (!controller.signal.aborted) {
+        setActionError("Couldn't start the downloads. Use the download button on each part.");
+      }
+    } finally {
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+      downloadInFlightRef.current = false;
+      if (!controller.signal.aborted) {
+        setActionBusy(null);
+        setDownloadProgress(null);
+      }
     }
   }
 
@@ -136,7 +243,7 @@ export default function StoryCardExport({ message, handle, onClose }) {
       }}
     >
       <section
-        className="story-modal"
+        className={`story-modal${pageCount > 1 ? " story-modal-split" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="story-export-title"
@@ -161,33 +268,87 @@ export default function StoryCardExport({ message, handle, onClose }) {
 
         <div className="story-body">
           <div className="story-preview-column">
-            <div className="story-preview-frame">
-              {previewUrl ? (
+            {previewUrls.length === 0 ? (
+              <div className="story-preview-frame">
+                {previewError ? (
+                  <div className="story-preview-placeholder story-preview-error">
+                    <span>Preview unavailable</span>
+                  </div>
+                ) : (
+                  <div className="story-preview-placeholder" aria-busy="true">
+                    <span className="spinner" aria-hidden="true" />
+                    <span>Creating preview…</span>
+                  </div>
+                )}
+              </div>
+            ) : pageCount > 1 ? (
+              <div className="story-preview-list">
+                {previewUrls.map((url, index) => (
+                  <figure className="story-preview-part" key={url}>
+                    <div className="story-preview-frame">
+                      <img
+                        className="story-preview-image"
+                        src={url}
+                        alt={`Story card part ${index + 1} of ${previewUrls.length}`}
+                        draggable={false}
+                      />
+                    </div>
+                    <figcaption className="story-preview-part-label">
+                      Part {index + 1} of {previewUrls.length}
+                    </figcaption>
+                    {!inApp || (shareSingleCapable && !shareAllCapable) ? (
+                      <div className="story-part-actions">
+                        {!inApp ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => downloadPart(index)}
+                            disabled={!previewReady || actionBusy !== null}
+                            aria-label={`Download part ${index + 1} of ${previewUrls.length}`}
+                          >
+                            Download PNG
+                          </button>
+                        ) : null}
+                        {shareSingleCapable && !shareAllCapable ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => shareFiles([files[index]], `share-${index}`)}
+                            disabled={!previewReady || actionBusy !== null}
+                            aria-busy={actionBusy === `share-${index}` || undefined}
+                            aria-label={`Share part ${index + 1} of ${previewUrls.length}`}
+                          >
+                            {actionBusy === `share-${index}` ? "Sharing…" : "Share"}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </figure>
+                ))}
+              </div>
+            ) : (
+              <div className="story-preview-frame">
                 <img
                   className="story-preview-image"
-                  src={previewUrl}
+                  src={previewUrls[0]}
                   alt="Story card preview"
                   draggable={false}
                 />
-              ) : previewError ? (
-                <div className="story-preview-placeholder story-preview-error">
-                  <span>Preview unavailable</span>
-                </div>
-              ) : (
-                <div className="story-preview-placeholder" aria-busy="true">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>Creating preview…</span>
-                </div>
-              )}
-              {previewLoading && previewUrl ? (
-                <div className="story-preview-updating" role="status">
-                  <span className="spinner" aria-hidden="true" />
-                  <span>Updating preview…</span>
-                </div>
-              ) : null}
-            </div>
-            {previewUrl ? (
-              <p className="hint story-preview-meta">PNG with transparent background</p>
+              </div>
+            )}
+
+            {previewLoading && previewUrls.length > 0 ? (
+              <div className="story-preview-updating" role="status">
+                <span className="spinner" aria-hidden="true" />
+                <span>Updating preview…</span>
+              </div>
+            ) : null}
+            {previewUrls.length > 0 ? (
+              <p className="hint story-preview-meta">
+                {pageCount > 1
+                  ? `${pageCount} transparent PNGs`
+                  : "PNG with transparent background"}
+              </p>
             ) : null}
           </div>
 
@@ -203,12 +364,51 @@ export default function StoryCardExport({ message, handle, onClose }) {
               </p>
             ) : null}
 
-            {previewReady && shareSupported ? (
+            <fieldset className="story-theme-fieldset">
+              <legend className="story-theme-legend">Card colour</legend>
+              <div className="story-theme-swatches">
+                {STORY_THEMES.map((option) => (
+                  <label
+                    className={`story-swatch${themeId === option.id ? " is-selected" : ""}`}
+                    key={option.id}
+                  >
+                    <input
+                      type="radio"
+                      className="story-swatch-input"
+                      name="story-theme"
+                      value={option.id}
+                      checked={themeId === option.id}
+                      onChange={() => selectTheme(option.id)}
+                      disabled={actionBusy !== null}
+                    />
+                    <span
+                      className={`story-swatch-chip story-swatch-${option.id}`}
+                      aria-hidden="true"
+                    />
+                    <span className="story-swatch-label">{option.label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
+            {canSplit ? (
+              <label className="checkbox-field story-split-toggle">
+                <input
+                  type="checkbox"
+                  checked={splitEnabled}
+                  onChange={(event) => setSplitEnabled(event.target.checked)}
+                  disabled={actionBusy !== null}
+                />
+                <span>Split into multiple images</span>
+              </label>
+            ) : null}
+
+            {showActions && pageCount === 1 && shareSingleCapable ? (
               <div className="story-actions">
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={shareStory}
+                  onClick={() => shareFiles(files, "share")}
                   disabled={!previewReady || actionBusy !== null}
                   aria-busy={actionBusy === "share" || undefined}
                 >
@@ -225,7 +425,7 @@ export default function StoryCardExport({ message, handle, onClose }) {
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    onClick={downloadStory}
+                    onClick={() => downloadPart(0)}
                     disabled={!previewReady || actionBusy !== null}
                   >
                     Download PNG instead
@@ -234,12 +434,12 @@ export default function StoryCardExport({ message, handle, onClose }) {
               </div>
             ) : null}
 
-            {previewReady && !shareSupported && !inApp ? (
+            {showActions && pageCount === 1 && !shareSingleCapable && !inApp ? (
               <div className="story-actions">
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={downloadStory}
+                  onClick={() => downloadPart(0)}
                   disabled={!previewReady || actionBusy !== null}
                 >
                   Download PNG
@@ -247,7 +447,57 @@ export default function StoryCardExport({ message, handle, onClose }) {
               </div>
             ) : null}
 
-            {showLongPressHint && previewUrl ? (
+            {showActions && pageCount > 1 ? (
+              <>
+                <div className="story-actions">
+                  {shareAllCapable ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => shareFiles(files, "share-all")}
+                      disabled={!previewReady || actionBusy !== null}
+                      aria-busy={actionBusy === "share-all" || undefined}
+                    >
+                      {actionBusy === "share-all" ? (
+                        <>
+                          <span className="spinner" aria-hidden="true" />
+                          <span>Opening share sheet…</span>
+                        </>
+                      ) : (
+                        <span>Share all {pageCount} to story</span>
+                      )}
+                    </button>
+                  ) : null}
+                  {!inApp ? (
+                    <button
+                      type="button"
+                      className={shareAllSupported ? "btn btn-secondary" : "btn btn-primary"}
+                      onClick={downloadAll}
+                      disabled={!previewReady || actionBusy !== null}
+                      aria-busy={actionBusy === "download-all" || undefined}
+                    >
+                      {actionBusy === "download-all" ? (
+                        <>
+                          <span className="spinner" aria-hidden="true" />
+                          <span aria-live="polite">
+                            {downloadProgress
+                              ? `Downloading ${downloadProgress.current} of ${downloadProgress.total}`
+                              : "Starting downloads…"}
+                          </span>
+                        </>
+                      ) : (
+                        <span>Download all {pageCount} PNGs</span>
+                      )}
+                    </button>
+                  ) : null}
+                </div>
+                {!shareAllCapable && shareSingleCapable ? (
+                  <p className="hint">Share each part one at a time from its preview.</p>
+                ) : null}
+              </>
+            ) : null}
+
+            {showLongPressHint && previewUrls.length > 0 ? (
               <p className="story-save-hint" role="note">
                 <strong>Long-press the image</strong> to save it to your photos, then share it to your
                 story.

@@ -10,9 +10,14 @@ import worker, {
   parseSetupPayload,
   runCleanup,
   timingSafeEqualHex,
+  utcDayString,
 } from "../worker/index.js";
 
 const schema = readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8");
+const schemaCreatedAt = readFileSync(
+  new URL("../migrations/0002_submission_created_at.sql", import.meta.url),
+  "utf8",
+);
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const encrypt = new TextEncoder();
 
@@ -20,6 +25,7 @@ function createDb() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec(schema);
+  sqlite.exec(schemaCreatedAt);
 
   const d1 = {
     prepare(sql) {
@@ -93,11 +99,11 @@ async function addOwner(sqlite, { id, handle, loginKey, revoked = 0 }) {
     );
 }
 
-function addSubmission(sqlite, { id, ownerId, day }) {
+function addSubmission(sqlite, { id, ownerId, day, createdAt = null }) {
   sqlite
     .prepare(
-      `INSERT INTO submissions (id, owner_id, ephemeral_pub, iv, ciphertext, day, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'new')`,
+      `INSERT INTO submissions (id, owner_id, ephemeral_pub, iv, ciphertext, day, created_at, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'new')`,
     )
     .run(
       id,
@@ -106,6 +112,7 @@ function addSubmission(sqlite, { id, ownerId, day }) {
       b64(new Uint8Array(12).fill(4)),
       b64(new Uint8Array(256 + 16).fill(3)),
       day,
+      createdAt,
     );
 }
 
@@ -276,7 +283,15 @@ test("inbox returns only the owner's messages, newest first, paginated by cursor
     assert.equal(result.response.status, 200);
     assert.ok(Array.isArray(result.body.messages));
     for (const message of result.body.messages) {
-      assert.deepEqual(Object.keys(message).sort(), ["ciphertext", "day", "ephemeral_pub", "id", "iv"]);
+      assert.deepEqual(Object.keys(message).sort(), [
+        "ciphertext",
+        "created_at",
+        "day",
+        "ephemeral_pub",
+        "id",
+        "iv",
+      ]);
+      assert.equal(message.created_at, null);
       seen.push(message.id);
     }
     if (page < 2) {
@@ -302,6 +317,167 @@ test("inbox returns only the owner's messages, newest first, paginated by cursor
     bob.body.messages.map((message) => message.id),
     ["00000000-0000-4000-8000-000000000099"],
   );
+});
+
+test("inbox orders and paginates exact timestamps mixed with legacy day-only rows", async () => {
+  const { sqlite, d1 } = createDb();
+  await addOwner(sqlite, { id: ALICE_ID, handle: "alice", loginKey: ALICE_KEY });
+  const env = createEnv(d1);
+
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000001",
+    ownerId: ALICE_ID,
+    day: "2026-12-29",
+  });
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000002",
+    ownerId: ALICE_ID,
+    day: "2026-12-31",
+  });
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000003",
+    ownerId: ALICE_ID,
+    day: "2026-12-31",
+    createdAt: "2026-12-31T08:00:00.000Z",
+  });
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000004",
+    ownerId: ALICE_ID,
+    day: "2026-12-31",
+    createdAt: "2026-12-31T09:30:00.000Z",
+  });
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000005",
+    ownerId: ALICE_ID,
+    day: "2026-12-30",
+    createdAt: "2026-12-30T23:59:59.999Z",
+  });
+  addSubmission(sqlite, {
+    id: "00000000-0000-4000-8000-000000000006",
+    ownerId: ALICE_ID,
+    day: "2026-12-31",
+    createdAt: "2026-12-31T08:00:00.000Z", // same instant: id DESC breaks the tie
+  });
+
+  const expected = [
+    ["00000000-0000-4000-8000-000000000004", "2026-12-31T09:30:00.000Z"],
+    ["00000000-0000-4000-8000-000000000006", "2026-12-31T08:00:00.000Z"],
+    ["00000000-0000-4000-8000-000000000003", "2026-12-31T08:00:00.000Z"],
+    ["00000000-0000-4000-8000-000000000002", null],
+    ["00000000-0000-4000-8000-000000000005", "2026-12-30T23:59:59.999Z"],
+    ["00000000-0000-4000-8000-000000000001", null],
+  ];
+
+  const seen = [];
+  let cursor = null;
+  for (let page = 0; page < 3; page += 1) {
+    const path = `/api/inbox?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const result = await call(env, path, { handle: "alice", loginKey: ALICE_KEY });
+    assert.equal(result.response.status, 200);
+    for (const message of result.body.messages) {
+      seen.push([message.id, message.created_at]);
+    }
+    cursor = result.body.next_cursor;
+  }
+  assert.deepEqual(seen, expected);
+  assert.equal(cursor, null);
+
+  // Legacy day-only cursors still work.
+  const legacyCursor = `2026-12-31:00000000-0000-4000-8000-000000000003`;
+  const afterLegacy = await call(
+    env,
+    `/api/inbox?limit=10&cursor=${encodeURIComponent(legacyCursor)}`,
+    { handle: "alice", loginKey: ALICE_KEY },
+  );
+  assert.equal(afterLegacy.response.status, 200);
+  assert.deepEqual(
+    afterLegacy.body.messages.map((message) => message.id),
+    [
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000005",
+      "00000000-0000-4000-8000-000000000001",
+    ],
+  );
+});
+
+test("migration 0002 adds nullable created_at without disturbing existing rows", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  sqlite.exec("PRAGMA foreign_keys = ON;");
+  sqlite.exec(schema);
+  sqlite
+    .prepare(
+      `INSERT INTO owners (id, handle, display_name, blurb, public_key, login_key_hash, created_at, revoked)
+       VALUES (?, 'alice', 'Alice', '', ?, ?, '2026-12-20T00:00:00Z', 0)`,
+    )
+    .run(
+      ALICE_ID,
+      b64([0x04, ...new Uint8Array(64).fill(7)]),
+      "a".repeat(64),
+    );
+  sqlite
+    .prepare(
+      `INSERT INTO submissions (id, owner_id, ephemeral_pub, iv, ciphertext, day, status)
+       VALUES (?, ?, ?, ?, ?, '2026-12-29', 'new')`,
+    )
+    .run(
+      "00000000-0000-4000-8000-000000000001",
+      ALICE_ID,
+      b64([0x04, ...new Uint8Array(64).fill(5)]),
+      b64(new Uint8Array(12).fill(4)),
+      b64(new Uint8Array(256 + 16).fill(3)),
+    );
+
+  sqlite.exec(schemaCreatedAt);
+  const row = sqlite.prepare("SELECT * FROM submissions").get();
+  assert.equal(row.day, "2026-12-29");
+  assert.equal(row.created_at, null);
+});
+
+test("submit stores the server-set created_at and inbox returns it", async () => {
+  const { sqlite, d1 } = createDb();
+  await addOwner(sqlite, { id: ALICE_ID, handle: "alice", loginKey: ALICE_KEY });
+  const env = createEnv(d1);
+  const originalFetch = globalThis.fetch;
+  const before = Date.now();
+  try {
+    globalThis.fetch = async (url, init) => {
+      if (String(url).startsWith("https://challenges.cloudflare.com/")) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return originalFetch(url, init);
+    };
+    const result = await callJson(env, "/api/submit", {
+      body: {
+        handle: "alice",
+        ephemeral_pub: b64([0x04, ...new Uint8Array(64).fill(7)]),
+        iv: b64(new Uint8Array(12).fill(3)),
+        ciphertext: b64(new Uint8Array(256 + 16).fill(9)),
+        turnstileToken: "XXXX.DUMMY.TOKEN.XXXX",
+      },
+      ip: "203.0.113.9",
+    });
+    assert.equal(result.response.status, 201);
+    assert.deepEqual(result.body, { ok: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const after = Date.now();
+
+  const row = sqlite.prepare("SELECT * FROM submissions").get();
+  assert.ok(row.created_at, "created_at must be stored by the server");
+  const createdMs = Date.parse(row.created_at);
+  assert.ok(createdMs >= before && createdMs <= after);
+  assert.equal(row.created_at, new Date(createdMs).toISOString());
+  assert.equal(row.day, utcDayString(createdMs));
+
+  const inbox = await call(env, "/api/inbox", { handle: "alice", loginKey: ALICE_KEY });
+  assert.equal(inbox.response.status, 200);
+  assert.equal(inbox.body.messages.length, 1);
+  assert.equal(inbox.body.messages[0].created_at, row.created_at);
+  assert.equal(inbox.body.messages[0].day, row.day);
 });
 
 test("delete is scoped to the authenticated owner and requires auth", async () => {

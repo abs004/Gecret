@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
 import RecoveryDetails from "../components/RecoveryDetails.jsx";
 import Shell from "../components/Shell.jsx";
 import { decryptWith } from "../lib/crypto.js";
-import { formatMessageDay } from "../lib/messageDay.js";
+import { formatMessageDateTime } from "../lib/messageDay.js";
 import { checkLoginKey, ownerAuthHeaders } from "../lib/ownerApi.js";
 import { importOwnerPrivateKey, privateKeyMatchesPublicKey } from "../lib/ownerKey.js";
 import { generateOwnerCredentials } from "../lib/recovery.js";
@@ -424,6 +424,7 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [confirmId, setConfirmId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -441,6 +442,7 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
   const [logoutConfirm, setLogoutConfirm] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const inFlightDelete = useRef(false);
+  const refreshInFlight = useRef(false);
   const resetInFlight = useRef(false);
   const resetUncertainRef = useRef(false);
   const linkTimer = useRef(null);
@@ -627,6 +629,46 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
       setActionError(ERRORS.network);
     } finally {
       setLoadingMore(false);
+    }
+  }
+
+  async function refreshMessages() {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
+    setRefreshing(true);
+    setActionError("");
+    try {
+      const response = await fetch(`/api/inbox?limit=${PAGE_LIMIT}`, {
+        credentials: "omit",
+        cache: "no-store",
+        headers: authHeaders(session),
+      });
+      if (!mounted.current) return;
+      if (response.status === 401) {
+        await onUnauthorized();
+        return;
+      }
+      if (response.status === 429) {
+        setActionError(ERRORS.rateLimited);
+        return;
+      }
+      if (!response.ok) {
+        setActionError(ERRORS.server);
+        return;
+      }
+      const data = await response.json();
+      if (!data || !Array.isArray(data.messages)) throw new Error("Invalid response");
+      const decrypted = await decryptPage(session.privateKey, data.messages);
+      if (!mounted.current) return;
+      setMessages(decrypted);
+      setNextCursor(typeof data.next_cursor === "string" ? data.next_cursor : null);
+      setViewState("ready");
+      setConfirmId(null);
+    } catch {
+      if (mounted.current) setActionError(ERRORS.network);
+    } finally {
+      refreshInFlight.current = false;
+      if (mounted.current) setRefreshing(false);
     }
   }
 
@@ -1246,6 +1288,35 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
 
         {resetPhase !== "created" && viewState === "ready" ? (
           <>
+            <div className="inbox-toolbar">
+              <button
+                type="button"
+                className="btn btn-secondary inbox-refresh"
+                onClick={refreshMessages}
+                disabled={refreshing}
+                aria-busy={refreshing || undefined}
+                aria-label="Refresh messages"
+              >
+                <svg
+                  className={`inbox-refresh-icon${refreshing ? " is-spinning" : ""}`}
+                  viewBox="0 0 24 24"
+                  width="22"
+                  height="22"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path d="M20 11a8.1 8.1 0 0 0-15.5-2" />
+                  <path d="M4 4v5h5" />
+                  <path d="M4 13a8.1 8.1 0 0 0 15.5 2" />
+                  <path d="M20 20v-5h-5" />
+                </svg>
+              </button>
+            </div>
             {empty ? (
               <div className="inbox-state">
                 <p className="inbox-empty-title">No messages yet</p>
@@ -1268,8 +1339,11 @@ function Inbox({ session, initialPayload, onLogout, onUnauthorized, onSessionCha
                       )}
                     </div>
                     <footer className="message-foot">
-                      <time className="message-day" dateTime={message.day}>
-                        {formatMessageDay(message.day)}
+                      <time
+                        className="message-day"
+                        dateTime={message.created_at || message.day}
+                      >
+                        {formatMessageDateTime(message.created_at, message.day)}
                       </time>
                       {confirmId === message.id ? (
                         <div className="message-confirm" role="group" aria-label="Confirm delete">

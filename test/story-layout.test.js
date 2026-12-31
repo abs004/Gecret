@@ -2,9 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   STORY_GEOMETRY,
+  STORY_SPLIT,
+  graphemeLength,
+  isLongStoryMessage,
   layoutFittedText,
   layoutStoryCard,
+  layoutStoryParts,
   segmentGraphemes,
+  splitStoryMessage,
   wrapText,
 } from "../src/lib/storyLayout.js";
 
@@ -201,4 +206,144 @@ test("1000-character prose stays readable with normal-width text", () => {
       nonWhitespace(sample),
     );
   }
+});
+
+test("isLongStoryMessage offers splitting only for long messages", () => {
+  assert.equal(isLongStoryMessage("short message"), false);
+  assert.equal(isLongStoryMessage("നി".repeat(STORY_SPLIT.minChars - 1)), false);
+  assert.equal(isLongStoryMessage("നി".repeat(STORY_SPLIT.minChars)), true);
+});
+
+test("splitStoryMessage prefers paragraph boundaries before splitting inside paragraphs", () => {
+  const paragraphs = [
+    "First paragraph stays whole here.",
+    "Second paragraph is also long.",
+    "Third paragraph is another one.",
+  ];
+  const parts = splitStoryMessage(paragraphs.join("\n\n"), { maxPartChars: 40 });
+  assert.deepEqual(parts, paragraphs);
+});
+
+test("splitStoryMessage falls back from sentences to line breaks and words", () => {
+  const sentences = "This is sentence one. This is sentence two. This is sentence three.";
+  const sentenceParts = splitStoryMessage(sentences, { maxPartChars: 46 });
+  assert.deepEqual(sentenceParts, [
+    "This is sentence one. This is sentence two.",
+    "This is sentence three.",
+  ]);
+  assert.equal(nonWhitespace(sentenceParts.join("")), nonWhitespace(sentences));
+
+  const lines = "line one without punctuation\nline two without punctuation\nline three";
+  const lineParts = splitStoryMessage(lines, { maxPartChars: 60 });
+  assert.ok(lineParts.length > 1);
+  assert.ok(lineParts.every((part) => graphemeLength(part) <= 60));
+  assert.equal(nonWhitespace(lineParts.join("")), nonWhitespace(lines));
+  assert.ok(lineParts[0].includes("\n"), "line break is kept as the split boundary");
+
+  const words =
+    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron";
+  const wordParts = splitStoryMessage(words, { maxPartChars: 25 });
+  assert.ok(wordParts.length > 1);
+  assert.ok(wordParts.every((part) => graphemeLength(part) <= 25));
+  assert.equal(wordParts.join(" "), words);
+});
+
+test("splitStoryMessage handles Malayalam/Manglish punctuation and little punctuation", () => {
+  const malayalam =
+    "ഇത് ആദ്യത്തെ വാചകമാണ്. ഇത് രണ്ടാമത്തെ വാചകമാണ്. ഇത് മൂന്നാമത്തെ വാചകമാണ്.";
+  const malayalamParts = splitStoryMessage(malayalam, { maxPartChars: 30 });
+  assert.ok(malayalamParts.length > 1);
+  assert.ok(malayalamParts.every((part) => graphemeLength(part) <= 30));
+  assert.equal(nonWhitespace(malayalamParts.join("")), nonWhitespace(malayalam));
+
+  const manglish =
+    "ente jeevithathile ettavum valiya sandosham ninne kandappol thanne anu ellam sheriyayi ennu thonni";
+  const manglishParts = splitStoryMessage(manglish, { maxPartChars: 30 });
+  assert.ok(manglishParts.length > 1);
+  assert.ok(manglishParts.every((part) => graphemeLength(part) <= 30));
+  assert.equal(manglishParts.join(" "), manglish);
+});
+
+test("splitStoryMessage never splits a grapheme unless one word is too long by itself", () => {
+  const clusters = ["👨‍👩‍👧‍👦", "🇮🇳", "നി"];
+  const longWord = clusters.join("").repeat(10);
+  const parts = splitStoryMessage(longWord, { maxPartChars: 4 });
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((part) => graphemeLength(part) <= 4));
+  assert.equal(parts.join(""), longWord);
+  for (const part of parts) {
+    assert.equal(nonWhitespace(part), part);
+    for (const grapheme of segmentGraphemes(part)) {
+      assert.ok(clusters.includes(grapheme), `whole grapheme: ${grapheme}`);
+    }
+  }
+});
+
+test("splitStoryMessage preserves all non-whitespace text and limits every part", () => {
+  for (const [name, sample] of Object.entries(LONG_SAMPLES)) {
+    const parts = splitStoryMessage(sample, { maxPartChars: 120 });
+    assert.ok(parts.length > 1, `split ${name}`);
+    assert.ok(
+      parts.every((part) => graphemeLength(part) <= 120),
+      `limit ${name}`,
+    );
+    assert.equal(
+      nonWhitespace(parts.join("")),
+      nonWhitespace(sample),
+      `no text lost or repeated ${name}`,
+    );
+  }
+});
+
+test("layoutStoryParts shares width/font and adds numbered markers across all parts", () => {
+  const measure = makeMeasure(0.62);
+  const parts = splitStoryMessage(LONG_SAMPLES.english, { maxPartChars: 120 });
+  const layouts = layoutStoryParts(parts, { measure });
+  assert.equal(layouts.length, parts.length);
+  assert.ok(layouts.length > 1);
+
+  const sharedWidth = layouts[0].width;
+  const sharedFontSize = layouts[0].message.fontSize;
+  for (let index = 0; index < layouts.length; index += 1) {
+    const layout = layouts[index];
+    assert.equal(layout.width, sharedWidth);
+    assert.equal(layout.message.fontSize, sharedFontSize);
+    assert.equal(layout.logo.size, STORY_GEOMETRY.logo.size);
+    assert.equal(layout.marker.text, `${index + 1}/${layouts.length}`);
+    assert.equal(layout.marker.x, STORY_GEOMETRY.padding);
+    assert.ok(layout.marker.x < layout.logo.x);
+    assert.equal(layout.fits, true);
+    assert.ok(layout.height <= STORY_GEOMETRY.maxHeight);
+    assert.ok(layout.height <= Math.floor(layout.width * STORY_GEOMETRY.maxHeightRatio));
+    assert.ok(layout.message.height <= layout.message.maxHeight + 0.01);
+    assert.equal(layout.message.top + layout.message.height + STORY_GEOMETRY.padding, layout.height);
+    assert.equal(
+      nonWhitespace(layout.message.lines.map((line) => line.text).join("")),
+      nonWhitespace(parts[index]),
+      `part ${index + 1} preserved`,
+    );
+  }
+});
+
+test("layoutStoryParts fits every split script sample and omits markers for one part", () => {
+  const measure = makeMeasure(0.62);
+  for (const [name, sample] of Object.entries(LONG_SAMPLES)) {
+    const parts = splitStoryMessage(sample, { maxPartChars: 120 });
+    const layouts = layoutStoryParts(parts, { measure });
+    assert.equal(layouts.length, parts.length, `parts ${name}`);
+    for (const [index, layout] of layouts.entries()) {
+      assert.equal(layout.fits, true, `fits ${name} ${index}`);
+      assert.equal(layout.marker.text, `${index + 1}/${layouts.length}`);
+      assert.ok(layout.height <= STORY_GEOMETRY.maxHeight, `height ${name} ${index}`);
+      assert.equal(
+        nonWhitespace(layout.message.lines.map((line) => line.text).join("")),
+        nonWhitespace(parts[index]),
+        `no truncation ${name} ${index}`,
+      );
+    }
+  }
+
+  const single = layoutStoryParts(["Hi!"], { measure });
+  assert.equal(single.length, 1);
+  assert.equal(single[0].marker, null);
 });

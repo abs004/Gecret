@@ -11,11 +11,14 @@ Messages are English, Manglish and Malayalam script.
 1. Never store or log sender identity: no IP, user agent, cookies, sessions
    or device info on public endpoints. No console.log of requests or bodies.
 2. Messages are end-to-end encrypted in the sender's browser to the owner's
-   public key. The server stores ciphertext only. Private keys never leave
-   the owner's device and are never sent to the server.
+   public key. The server stores ciphertext only (plus the metadata in rule 4).
+   Private keys never leave the owner's device and are never sent to the server.
 3. Owner accounts have no email, phone or personal data: a handle and a key
    only. The page admin must stay anonymous, even to the developer.
-4. Store only the day (YYYY-MM-DD), never exact timestamps, on submissions.
+4. Submissions store only ciphertext, the owner id, a UTC day (YYYY-MM-DD) and
+   a server-set created_at sending timestamp (nullable for older rows). The
+   sending time is stored and visible only to the inbox owner. Store nothing
+   else new about the sender.
 5. Retention: submissions older than 30 days are deleted.
 6. No third-party scripts, fonts or analytics except Cloudflare Turnstile.
    Strict CSP. Referrer-Policy: no-referrer.

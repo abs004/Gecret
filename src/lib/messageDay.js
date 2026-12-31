@@ -1,8 +1,9 @@
 /**
- * Format a stored YYYY-MM-DD submission day for the inbox.
+ * Format submission dates for the inbox.
  *
- * The server stores the day in UTC, so today/yesterday and the displayed date are
- * calculated in UTC too. No time of day is stored or shown.
+ * New submissions carry the server-set created_at timestamp, shown in the viewer's
+ * local timezone. Legacy submissions without created_at fall back to the stored UTC
+ * day and show the date only.
  */
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -41,4 +42,24 @@ export function formatMessageDay(day, now = new Date()) {
 
   const label = `${parsed.date} ${MONTHS[parsed.month - 1]}`;
   return parsed.year === nowDate.getUTCFullYear() ? label : `${label} ${parsed.year}`;
+}
+
+function formatLocalDateTime(date) {
+  const hours24 = date.getHours();
+  const period = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 || 12;
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}, ${hours12}:${minutes} ${period}`;
+}
+
+/**
+ * Format a message's timestamp in the viewer's local timezone, e.g.
+ * "31 Dec 2026, 9:42 PM". Legacy rows with no created_at show the date only.
+ */
+export function formatMessageDateTime(createdAt, day, now = new Date()) {
+  if (typeof createdAt === "string" && createdAt.length > 0) {
+    const date = new Date(createdAt);
+    if (Number.isFinite(date.getTime())) return formatLocalDateTime(date);
+  }
+  return formatMessageDay(day, now);
 }

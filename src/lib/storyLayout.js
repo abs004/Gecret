@@ -279,3 +279,266 @@ export function layoutStoryCard({ message, measure }) {
     fits: fittedMessage.fits,
   };
 }
+
+/** Optional splitting for long messages: toggle threshold and max part size. */
+export const STORY_SPLIT = Object.freeze({
+  minChars: 280,
+  maxPartChars: 260,
+});
+
+export function graphemeLength(text) {
+  return segmentGraphemes(text).length;
+}
+
+export function isLongStoryMessage(message) {
+  return graphemeLength(normalizeText(message)) >= STORY_SPLIT.minChars;
+}
+
+function packTokens(tokens, maxPartChars, separator) {
+  const pieces = [];
+  const separatorLength = graphemeLength(separator);
+  let current = "";
+  let currentLength = 0;
+
+  for (const token of tokens) {
+    if (!token) continue;
+    const tokenLength = graphemeLength(token);
+    if (!current) {
+      current = token;
+      currentLength = tokenLength;
+      continue;
+    }
+    if (currentLength + separatorLength + tokenLength <= maxPartChars) {
+      current += separator + token;
+      currentLength += separatorLength + tokenLength;
+    } else {
+      pieces.push(current);
+      current = token;
+      currentLength = tokenLength;
+    }
+  }
+  if (current) pieces.push(current);
+  return pieces;
+}
+
+function splitLongWord(word, maxPartChars) {
+  const graphemes = segmentGraphemes(word);
+  const pieces = [];
+  let current = "";
+  for (const grapheme of graphemes) {
+    if (current && graphemeLength(current) >= maxPartChars) {
+      pieces.push(current);
+      current = "";
+    }
+    current += grapheme;
+  }
+  if (current) pieces.push(current);
+  return pieces;
+}
+
+function splitLongLine(line, maxPartChars) {
+  const words = line.split(/\s+/u).filter(Boolean);
+  const tokens = [];
+  for (const word of words) {
+    if (graphemeLength(word) <= maxPartChars) tokens.push(word);
+    else tokens.push(...splitLongWord(word, maxPartChars));
+  }
+  return packTokens(tokens, maxPartChars, " ");
+}
+
+const SENTENCE_END_RE = /^[.!?…।॥]$/u;
+const SENTENCE_CLOSE_RE = /^["'”’)\]]$/u;
+const WHITESPACE_GRAPHEME_RE = /^\s+$/u;
+
+function splitSentenceUnits(text) {
+  const graphemes = segmentGraphemes(text);
+  const units = [];
+  let start = 0;
+
+  for (let index = 0; index < graphemes.length; index += 1) {
+    if (!SENTENCE_END_RE.test(graphemes[index])) continue;
+    let after = index + 1;
+    while (after < graphemes.length && SENTENCE_CLOSE_RE.test(graphemes[after])) after += 1;
+    // Only treat punctuation as a boundary when followed by whitespace or the end.
+    if (after < graphemes.length && !WHITESPACE_GRAPHEME_RE.test(graphemes[after])) {
+      index = after - 1;
+      continue;
+    }
+    let next = after;
+    while (next < graphemes.length && WHITESPACE_GRAPHEME_RE.test(graphemes[next])) next += 1;
+    const unit = trimLine(graphemes.slice(start, next).join(""));
+    if (unit) units.push(unit);
+    start = next;
+    index = next - 1;
+  }
+
+  if (start < graphemes.length) {
+    const unit = trimLine(graphemes.slice(start).join(""));
+    if (unit) units.push(unit);
+  }
+  return units;
+}
+
+function splitLongSentence(text, maxPartChars) {
+  if (graphemeLength(text) <= maxPartChars) return [text];
+  if (text.includes("\n")) {
+    const lines = text
+      .split("\n")
+      .map(trimLine)
+      .filter(Boolean);
+    if (lines.length > 1) {
+      const tokens = [];
+      for (const line of lines) {
+        if (graphemeLength(line) <= maxPartChars) tokens.push(line);
+        else tokens.push(...splitLongLine(line, maxPartChars));
+      }
+      return packTokens(tokens, maxPartChars, "\n");
+    }
+  }
+  return splitLongLine(text, maxPartChars);
+}
+
+function splitOversizedParagraph(text, maxPartChars) {
+  const sentences = splitSentenceUnits(text);
+  if (sentences.length > 1) {
+    const tokens = [];
+    for (const sentence of sentences) {
+      if (graphemeLength(sentence) <= maxPartChars) tokens.push(sentence);
+      else tokens.push(...splitLongSentence(sentence, maxPartChars));
+    }
+    return packTokens(tokens, maxPartChars, " ");
+  }
+  return splitLongSentence(text, maxPartChars);
+}
+
+/**
+ * Split a long message into story-card parts without losing or repeating text.
+ * Boundaries are chosen in order: paragraphs, sentences, line breaks, words, and
+ * only then grapheme clusters when a single word is too long by itself.
+ */
+export function splitStoryMessage(message, { maxPartChars = STORY_SPLIT.maxPartChars } = {}) {
+  const normalized = normalizeText(message);
+  if (!normalized) return [];
+  const limit = Math.max(1, Math.floor(maxPartChars));
+  const paragraphs = normalized
+    .split(/\n[ \t]*\n+/u)
+    .map(trimLine)
+    .filter(Boolean);
+
+  const blocks = [];
+  for (const paragraph of paragraphs) {
+    if (graphemeLength(paragraph) <= limit) blocks.push(paragraph);
+    else blocks.push(...splitOversizedParagraph(paragraph, limit));
+  }
+
+  return packTokens(blocks, limit, "\n\n");
+}
+
+/**
+ * Lay out split story parts with one shared width and font size. Each part keeps
+ * the single-card box style and logo; multi-part stories get a small page marker.
+ */
+export function layoutStoryParts(parts, { measure }) {
+  const normalizedParts = parts.map(normalizeText);
+  if (normalizedParts.length === 0) return [];
+
+  const {
+    padding,
+    radius,
+    logo: logoSpec,
+    message: messageSpec,
+    minWidth,
+    maxWidth,
+    maxHeightRatio,
+  } = STORY_GEOMETRY;
+
+  const unwrappedParts = normalizedParts.map((text) =>
+    text
+      ? wrapText(text, { maxWidth: 1e9, fontSize: messageSpec.maxFontSize, measure })
+      : [],
+  );
+  const naturalLineWidth = unwrappedParts.reduce(
+    (maxWidthSoFar, lines) =>
+      lines.reduce((lineMax, line) => Math.max(lineMax, line.width), maxWidthSoFar),
+    0,
+  );
+  const maxLineCount = unwrappedParts.reduce(
+    (maxSoFar, lines) => Math.max(maxSoFar, lines.length),
+    0,
+  );
+  const hasAnyText = maxLineCount > 0;
+
+  let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
+  const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
+  const heightAtMaxFont = hasAnyText
+    ? padding * 2 + logoSpec.size + logoSpec.gap + maxLineCount * maxLineHeight
+    : padding * 2 + logoSpec.size;
+  if (width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width)) {
+    width = Math.min(maxWidth, Math.max(width, Math.ceil(heightAtMaxFont / maxHeightRatio)));
+  }
+
+  const maxHeight = maxBoxHeightForWidth(width);
+  const contentWidth = width - padding * 2;
+  const textGap = hasAnyText ? logoSpec.gap : 0;
+  const textTop = padding + logoSpec.size + textGap;
+  const availableTextHeight = maxHeight - textTop - padding;
+
+  // Pick one font size that fits every part, so all cards share typography.
+  let chosen = null;
+  for (let fontSize = messageSpec.maxFontSize; fontSize >= 10; fontSize -= 1) {
+    const lineHeight = Math.round(fontSize * messageSpec.lineHeightRatio);
+    const wrappedParts = normalizedParts.map((text) =>
+      text ? wrapText(text, { maxWidth: contentWidth, fontSize, measure }) : [],
+    );
+    const tallest = wrappedParts.reduce(
+      (maxSoFar, lines) => Math.max(maxSoFar, lines.length),
+      0,
+    );
+    const height = tallest * lineHeight;
+    chosen = { fontSize, lineHeight, wrappedParts, height };
+    if (height <= availableTextHeight + EPSILON) break;
+  }
+
+  const pageCount = normalizedParts.length;
+  return normalizedParts.map((_, index) => {
+    const lines = chosen.wrappedParts[index];
+    const messageHeight = lines.length * chosen.lineHeight;
+    const height = Math.ceil(textTop + messageHeight + padding);
+    const fits = messageHeight <= availableTextHeight + EPSILON;
+    return {
+      width,
+      height,
+      padding,
+      radius,
+      contentWidth,
+      maxHeight,
+      logo: {
+        x: width - padding - logoSpec.size,
+        y: padding,
+        size: logoSpec.size,
+        radius: logoSpec.radius,
+      },
+      marker:
+        pageCount > 1
+          ? {
+              text: `${index + 1}/${pageCount}`,
+              x: padding,
+              y: padding + logoSpec.size / 2,
+              fontSize: 24,
+            }
+          : null,
+      message: {
+        lines,
+        fontSize: chosen.fontSize,
+        lineHeight: chosen.lineHeight,
+        height: messageHeight,
+        fits,
+        top: textTop,
+        left: padding,
+        maxWidth: contentWidth,
+        maxHeight: availableTextHeight,
+      },
+      fits,
+    };
+  });
+}

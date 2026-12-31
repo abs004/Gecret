@@ -6,7 +6,8 @@ a submit API with Turnstile + rate limits, and a daily cleanup cron — **roadma
 step 2**: invite-only owner setup at `/setup`, recovery at `/recover`, and an inbox
 with in-browser decryption, key reset and deletion at `/inbox` — and the **story-card
 export** part of roadmap step 3: a transparent, variable-size message-box PNG
-"Share as story" export rendered entirely on the owner's device.
+"Share as story" export (with optional splitting into multiple images for long
+messages) rendered entirely on the owner's device.
 
 Web push alerts and PWA install are **not built yet**.
 
@@ -59,8 +60,10 @@ background remains.
 ## Privacy and security model
 
 - **No sender identity is stored or logged.** `submissions` has no IP, user agent,
-  cookie, session or device column. Submissions store only ciphertext, the owner id
-  and a UTC day (`YYYY-MM-DD`) — never an exact timestamp.
+  cookie, session or device column. Submissions store only ciphertext, the owner id,
+  a UTC day (`YYYY-MM-DD`) and a server-set `created_at` sending timestamp (nullable
+  for older rows). The sending time is stored and visible only to the inbox owner;
+  the sender cannot supply or change it. Nothing else about the sender is stored.
 - **The sender's IP is used once, in memory.** `POST /api/submit` reads
   `CF-Connecting-IP` only to compute
   `HMAC-SHA256(RATE_LIMIT_SECRET, "daily:v1\n" + ip + "\n" + ownerId + "\n" + day)`.
@@ -111,9 +114,9 @@ background remains.
 - **End-to-end encryption in the browser** (`src/lib/crypto.js`): plaintext and keys
   never leave the device. The server only ever sees the ciphertext envelope.
 - **Story cards never leave the device to be made.** The inbox message is drawn to an
-  off-screen `<canvas>` and exported locally as a transparent PNG. No message bytes
-  are sent to the Worker or any other server; only the same-origin Gecret logo image
-  is loaded for the card.
+  off-screen `<canvas>` and exported locally as a transparent PNG (or a set of PNGs
+  when split). No message bytes are sent to the Worker or any other server; only the
+  same-origin Gecret logo image is loaded for the card.
 - **Strict headers**: CSP (only `'self'` + `https://challenges.cloudflare.com` for
   Turnstile, plus `blob:` in `img-src` so the local story-card preview can display
   its object URL), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
@@ -193,11 +196,15 @@ accents. The message text is the main focus at 18px, and Malayalam/emoji text wr
 with `overflow-wrap: anywhere` and preserved line breaks. Cards use a subtle staggered
 entrance animation that is disabled under `prefers-reduced-motion: reduce`.
 
-Each card shows only the stored UTC day: **Today**, **Yesterday**, a short date such as
-**28 Dec**, or **28 Dec 2025** when the year differs from the current UTC year. No time
-of day is stored or displayed, and the labels are calculated in UTC to match the
-server's `YYYY-MM-DD` day. **Share as story** is the primary 44px button, while
-**Delete** is a quieter 44px action with confirmation.
+Each card shows the server-set sending time in the viewer's local timezone, for example
+**31 Dec 2026, 9:42 PM**. Legacy rows created before the timestamp migration have no
+`created_at` and show the date only (**Today**, **Yesterday**, **28 Dec**, or
+**28 Dec 2025** when the year differs). Senders never provide a time. **Share as story**
+is the primary 44px button, while **Delete** is a quieter 44px action with confirmation.
+A 44px **Refresh** icon button (inline two-arrow SVG with `aria-label="Refresh messages"`)
+above the list reloads the newest page, spins while loading (animation disabled under
+`prefers-reduced-motion: reduce`), ignores repeat taps, and keeps the current messages if
+refreshing fails.
 
 ## Inbox settings menu
 
@@ -237,7 +244,30 @@ and inbox bundle stay small) and works entirely in the owner's browser:
   (with a download fallback next to the share button). In detected in-app browsers
   where file sharing is unavailable, no share/download button is shown and the image
   is displayed with a **long-press to save** instruction.
-- Preview object URLs are revoked when replaced or when the dialog closes.
+- **Colour themes.** Six swatches in the dialog choose the card palette: **Dark**
+  (default, the original gradient), **Light**, **Mint**, **Violet**, **Sunset** and
+  **Ocean**. Swatches are 44px touch targets in a labelled radio group with a visible
+  selected ring/label; changing one regenerates every preview (including all split parts)
+  with the same layout, transparent corners and logo ring. Text and page-marker colours
+  meet WCAG 4.5:1 contrast against every gradient stop. Share and Download stay disabled
+  until the new-colour blobs are ready, so old colours are never exported. The last
+  choice is remembered in `localStorage` (`gecret.storyTheme`) with a silent fallback to
+  the default if storage is unavailable or contains an unknown value.
+- **Optional splitting for long messages.** Only long messages (280+ grapheme clusters)
+  show a **Split into multiple images** toggle, off by default. Splitting prefers
+  paragraph boundaries, then sentences (with Malayalam/Manglish punctuation fallbacks),
+  then line breaks, then words, and only breaks inside a word at grapheme boundaries
+  when one word is too long by itself. Every part keeps the same box style, logo,
+  width and font size, gets a small `1/3` marker, and is previewed together. Each PNG
+  can be downloaded separately, and **Download all** waits until every blob exists, then
+  triggers one `<a download>` at a time about 500ms apart in order (`gecret-1-of-3.png`,
+  `gecret-2-of-3.png`, …), showing `Downloading 2 of 3` progress, ignoring repeat taps,
+  and stopping if the dialog closes. Parts are shared together through
+  `navigator.share({ files })` when `navigator.canShare` supports multiple files;
+  otherwise each part can be shared one at a time. No text is lost or repeated.
+- Preview object URLs are revoked when replaced or when the dialog closes, never
+  immediately after a download click, and each download anchor stays attached briefly so
+  the browser can start the download.
 
 CSP note: `public/_headers` now allows `blob:` in `img-src` (`img-src 'self' data:
 blob:`) so the preview `<img>` can show the locally generated PNG blob. Nothing else
@@ -248,6 +278,7 @@ in the CSP was loosened.
 ```
 wrangler.jsonc            Worker config: assets, D1, cron, observability off
 migrations/0001_init.sql  owners, invites, submissions, rate_limits
+migrations/0002_submission_created_at.sql  nullable server-set submissions.created_at
 worker/index.js           API routes, Turnstile check, rate limits, cleanup, headers
 scripts/create-invite.mjs     creates a local or remote one-time setup invite (hash only)
 scripts/create-dev-owner.mjs  legacy local dev owner helper, prints private key once
@@ -258,17 +289,19 @@ src/lib/ownerKey.js       non-extractable PKCS#8 import + private/public key mat
 src/lib/recovery.js       key/login generation, gr1 recovery codes, non-extractable key restore
 src/lib/ownerApi.js       shared Authorization header + new-login-key probe helpers
 src/lib/browser.js        in-app browser detection for setup warnings and story fallback
-src/lib/messageDay.js     UTC Today/Yesterday/short-date formatting for message cards (pure)
+src/lib/messageDay.js     local date/time + legacy date-only formatting for message cards (pure)
 src/lib/sendLink.js       builds the owner's public /to/<handle> send link (pure)
 src/lib/session.js        IndexedDB session storage (private CryptoKey + login key)
 src/lib/storyLayout.js    grapheme wrapping, auto-size and variable message-box geometry (pure)
 src/lib/storyCanvas.js    local transparent message-box canvas renderer + PNG blob export
+src/lib/storyDownload.js  split download filenames and sequential download helper (pure)
+src/lib/storyThemes.js    story colour palettes, contrast-safe tokens, saved theme storage (pure)
 src/pages/SendPage.jsx    /to/:handle send form + sent screen
 src/pages/SetupPage.jsx   /setup invite-only owner setup + recovery confirmation (lazy chunk)
 src/pages/RecoverPage.jsx /recover new-device recovery (lazy chunk)
 src/pages/InboxPage.jsx   /inbox login, copy link, settings menu, logout, decryption, delete, reset keys, story export (lazy chunk)
 src/components/RecoveryDetails.jsx  handle + recovery code display/copy block
-src/components/StoryCardExport.jsx story preview, share/download/long-press
+src/components/StoryCardExport.jsx story preview, colour swatches, split toggle, share/download/long-press
 src/components/Turnstile.jsx  explicit Turnstile widget loader
 src/config.js             public build-time config (sitekey, G-Chat URL)
 src/styles.css            dark, mobile-first G-Chat-style theme
@@ -276,7 +309,7 @@ public/_headers           CSP + security headers for static assets / SPA
 public/site.webmanifest   PWA manifest (name, icons, dark theme colors)
 public/assets/            favicons, app icons, header logo (256px WebP)
 design/Gecret logo.png    original large logo source (not served)
-test/                     node:test suites (crypto, recovery, browser, worker)
+test/                     node:test suites (crypto, recovery, browser, story, themes, worker)
 .dev.vars.example         local Worker secrets (Turnstile test keys)
 .env.example              local Vite build-time config (test sitekey)
 .env.production           public production build-time config (loaded by `npm run build`)
@@ -383,7 +416,8 @@ npm run invite:remote
   `gecret-db` D1 database. It generates a random invite code, stores **only its SHA-256
   hash** in `invites` (the code expires after 7 days if unused), and prints a
   `https://gecret.gecapps.workers.dev/setup#<code>` link **once**. Share that link
-  privately with the new owner. No schema migration beyond `0001_init.sql` is needed.
+  privately with the new owner. Apply pending migrations (currently including
+  `0002_submission_created_at.sql`) with `npm run db:migrate:remote` when deploying.
 
 > **Temporary test tools.** The old direct remote-owner commands are still kept for
 > legacy testing; normal owners should always be created through an invite and
@@ -487,9 +521,13 @@ Creates an owner from a one-time invite. Body (JSON, max **4096 bytes**):
   revoked owners all return the same `401 {"error":"unauthorized"}`.
 - **Query:** `limit` (default `20`, max `50`) and `cursor` (pass the previous
   `next_cursor` value; omit for the first page).
-- **`200`:** `{ "messages": [{ "id", "ephemeral_pub", "iv", "ciphertext", "day" }], "next_cursor": "..." | null }`.
-  Only the authenticated owner's messages are returned, newest first
-  (`day DESC, id DESC`), with `next_cursor` set when an older page exists.
+- **`200`:** `{ "messages": [{ "id", "ephemeral_pub", "iv", "ciphertext", "day", "created_at" }], "next_cursor": "..." | null }`.
+  `created_at` is the server-set UTC ISO timestamp (nullable for legacy rows). Only
+  the authenticated owner's messages are returned, newest first using
+  `COALESCE(created_at, day || 'T00:00:00.000Z') DESC, id DESC`, with `next_cursor`
+  set when an older page exists. Cursors encode the same sort key plus id, so exact
+  timestamps and legacy day-only rows paginate without duplicates or gaps (legacy
+  day-only cursors are still accepted).
 - **Errors:** `400 invalid_request` (bad limit/cursor), `401 unauthorized`,
   `429 rate_limited` (failed-login limit, includes `Retry-After`), `500 server_error`
   (missing `RATE_LIMIT_SECRET`). Non-GET requests get `405`.
@@ -530,7 +568,8 @@ Body (JSON, max **4096 bytes**, streamed and counted, `Content-Length` is not tr
 
 Order of checks: body size → strict base64/length validation → Turnstile
 (`siteverify`, no `remoteip`) → owner exists and not revoked → rate limits → insert.
-Responses: `201 {"ok":true}`; errors `400 invalid_request`, `403 turnstile_failed`,
+The Worker sets `created_at` from its own clock and the UTC `day`; neither is accepted
+from the request body. Responses: `201 {"ok":true}`; errors `400 invalid_request`, `403 turnstile_failed`,
 `404 not_found`, `413 payload_too_large`, `429 rate_limited`, `500 server_error`.
 Non-POST requests get `405`.
 
@@ -557,8 +596,8 @@ closed with `500`.
 
 The daily cron (`30 21 * * *`) deletes:
 
-- `submissions` where `day < current UTC day - 30 days` (the day column is the only
-  time information stored),
+- `submissions` where `day < current UTC day - 30 days` (retention still uses the
+  stored UTC day; `created_at` is the nullable exact sending time),
 - `rate_limits` where `expires_at <= now` (unix seconds), and
 - `invites` where `used_at IS NULL AND created_at < now - 7 days`.
 
@@ -576,19 +615,28 @@ Malayalam/emoji/Manglish text, and the plaintext size limit.
 matching. `test/recovery.test.js` covers owner key/login generation, `gr1` recovery
 code round trips, non-extractable key restoration, decryption after recovery and
 rejection of wrong/malformed codes. `test/browser.test.js` covers in-app browser
-detection. `test/message-day.test.js` covers UTC Today/Yesterday labels, month/year
-boundaries, short dates and older-year dates. `test/send-link.test.js` covers building
-`/to/<handle>` send links from the current origin. `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering,
-hard line breaks, word/very-long-word wrapping, auto-sizing, compact/variable box
-dimensions, logo placement, the 9:16 height cap, 1000-character English, Manglish,
-Malayalam and emoji messages, and no-truncation/no-overlap checks.
-`test/worker.test.js` covers strict base64 decoding, submission envelope validation
-and the UTC day/retention helpers. `test/worker-inbox.test.js` covers inbox
-authentication (including the uniform 401 for wrong handle/key and revoked owners),
-owner isolation on reads and deletes, cursor pagination/newest-first ordering,
-failed-login HMAC rate limiting without storing raw IPs, setup payload validation,
-one-time/concurrent invite consumption, 7-day expiry, taken-handle rollback, atomic
-key reset with old-key invalidation and invite cleanup.
+detection. `test/message-day.test.js` covers local date/time formatting, AM/PM edge cases, legacy
+date-only fallback, and UTC Today/Yesterday labels for old rows. `test/send-link.test.js`
+covers building `/to/<handle>` send links from the current origin.
+`test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering, hard line
+breaks, word/very-long-word wrapping, auto-sizing, compact/variable box dimensions,
+logo placement, the 9:16 height cap, optional split thresholds and boundary priority
+(paragraphs → sentences → lines → words → graphemes), consistent multi-part width/font,
+page markers, no lost/repeated text, 1000-character English, Manglish, Malayalam and
+emoji messages, and no-truncation/no-overlap checks. `test/story-download.test.js`
+covers `gecret-1-of-3.png` part filenames, ordered sequential triggering with 500ms
+waits and progress callbacks, cancellation when the dialog closes, repeat/failure
+handling and abortable delay waits. `test/story-themes.test.js` covers the six palettes,
+WCAG text/marker contrast against every gradient stop, logo rings, default/unknown theme
+resolution, and `localStorage` read/write/blocked-storage fallbacks. `test/worker.test.js` covers
+strict base64 decoding, submission envelope validation and the UTC day/retention
+helpers. `test/worker-inbox.test.js` covers inbox authentication (including the
+uniform 401 for wrong handle/key and revoked owners), owner isolation on reads and
+deletes, exact-timestamp + legacy-row pagination/newest-first ordering, server-set
+`created_at` on submit, migration 0002 preserving old rows, failed-login HMAC rate
+limiting without storing raw IPs, setup payload validation, one-time/concurrent
+invite consumption, 7-day expiry, taken-handle rollback, atomic key reset with
+old-key invalidation and invite cleanup.
 
 ## Deploying (not done yet)
 

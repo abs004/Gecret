@@ -9,7 +9,9 @@
  * - /api/setup accepts only an invite code, profile fields, the public key and the
  *   login-key hash; private keys and recovery codes never reach the server.
  * - Invites store only a SHA-256 hash of the single-use code.
- * - /api/submit stores ciphertext, a UTC day (YYYY-MM-DD) and nothing about the sender.
+ * - /api/submit stores ciphertext, a UTC day (YYYY-MM-DD), a server-set created_at
+ *   timestamp and nothing about the sender. The timestamp is visible only in the
+ *   owner's inbox; legacy rows without one keep created_at = NULL.
  * - Client IPs are read from CF-Connecting-IP for one purpose only: as inputs to
  *   HMAC-SHA256(RATE_LIMIT_SECRET, ...) which produce opaque bucket keys. The raw IP
  *   never leaves memory and is never stored or logged.
@@ -29,8 +31,14 @@ const INVITE_CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const LOGIN_KEY_HASH_RE = /^[0-9a-f]{64}$/;
 const INVITE_TTL_DAYS = 7;
 const SUBMISSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// Accepts both the current ISO timestamp cursor and the legacy day-only cursor so
+// an inbox that was already paginating keeps working across the migration.
 const INBOX_CURSOR_RE =
-  /^(\d{4}-\d{2}-\d{2}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+  /^(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}\.\d{3}Z)?):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+// Sort key for submissions: exact server timestamp when present, otherwise UTC
+// midnight of the legacy day so old rows order consistently with new rows.
+const SUBMISSION_SORT_KEY_SQL = "COALESCE(created_at, day || 'T00:00:00.000Z')";
+const LEGACY_SORT_KEY_SUFFIX = "T00:00:00.000Z";
 const INBOX_DEFAULT_LIMIT = 20;
 const INBOX_MAX_LIMIT = 50;
 const DUMMY_LOGIN_KEY_HASH = "0".repeat(64);
@@ -414,24 +422,32 @@ async function handleGetInbox(request, env, url) {
   if (rawCursor !== null) {
     const match = INBOX_CURSOR_RE.exec(rawCursor);
     if (!match) return errorJson(400, "invalid_request");
-    cursor = { day: match[1], id: match[2] };
+    const sortKey = match[1].length === 10 ? `${match[1]}${LEGACY_SORT_KEY_SUFFIX}` : match[1];
+    if (!Number.isFinite(Date.parse(sortKey))) return errorJson(400, "invalid_request");
+    cursor = { sortKey, id: match[2] };
   }
 
   const statement = cursor
     ? env.DB.prepare(
-        `SELECT id, ephemeral_pub, iv, ciphertext, day FROM submissions
-         WHERE owner_id = ? AND (day < ? OR (day = ? AND id < ?))
-         ORDER BY day DESC, id DESC LIMIT ?`,
-      ).bind(auth.owner.id, cursor.day, cursor.day, cursor.id, limit + 1)
+        `SELECT id, ephemeral_pub, iv, ciphertext, day, created_at,
+                ${SUBMISSION_SORT_KEY_SQL} AS sort_key
+         FROM submissions
+         WHERE owner_id = ?
+           AND (${SUBMISSION_SORT_KEY_SQL} < ? OR (${SUBMISSION_SORT_KEY_SQL} = ? AND id < ?))
+         ORDER BY ${SUBMISSION_SORT_KEY_SQL} DESC, id DESC LIMIT ?`,
+      ).bind(auth.owner.id, cursor.sortKey, cursor.sortKey, cursor.id, limit + 1)
     : env.DB.prepare(
-        `SELECT id, ephemeral_pub, iv, ciphertext, day FROM submissions
-         WHERE owner_id = ? ORDER BY day DESC, id DESC LIMIT ?`,
+        `SELECT id, ephemeral_pub, iv, ciphertext, day, created_at,
+                ${SUBMISSION_SORT_KEY_SQL} AS sort_key
+         FROM submissions
+         WHERE owner_id = ?
+         ORDER BY ${SUBMISSION_SORT_KEY_SQL} DESC, id DESC LIMIT ?`,
       ).bind(auth.owner.id, limit + 1);
   const result = await statement.all();
   const rows = Array.isArray(result?.results) ? result.results : [];
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
-  const nextCursor = rows.length > limit && last ? `${last.day}:${last.id}` : null;
+  const nextCursor = rows.length > limit && last ? `${last.sort_key}:${last.id}` : null;
 
   return json({
     messages: page.map((row) => ({
@@ -440,6 +456,7 @@ async function handleGetInbox(request, env, url) {
       iv: row.iv,
       ciphertext: row.ciphertext,
       day: row.day,
+      created_at: row.created_at ?? null,
     })),
     next_cursor: nextCursor,
   });
@@ -612,9 +629,11 @@ async function handleSubmit(request, env) {
     return errorJson(429, "rate_limited");
   }
 
-  // 4. Store ciphertext only, with the UTC day. No sender fields of any kind.
+  // 4. Store ciphertext, the UTC day and the server's exact send time. No sender
+  // fields of any kind; created_at is never taken from the request body.
   await env.DB.prepare(
-    "INSERT INTO submissions (id, owner_id, ephemeral_pub, iv, ciphertext, day) VALUES (?, ?, ?, ?, ?, ?)",
+    `INSERT INTO submissions (id, owner_id, ephemeral_pub, iv, ciphertext, day, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       crypto.randomUUID(),
@@ -623,6 +642,7 @@ async function handleSubmit(request, env) {
       payload.iv,
       payload.ciphertext,
       utcDayString(nowMs),
+      new Date(nowMs).toISOString(),
     )
     .run();
 
