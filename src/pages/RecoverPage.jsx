@@ -134,8 +134,8 @@ export default function RecoverPage() {
         </header>
 
         <p className="hint recover-intro">
-          Enter your handle and the recovery code you saved when you set up your inbox. They stay in
-          this browser and are never sent to the server.
+          Enter your handle and the recovery code you saved when you set up your inbox. The recovery
+          code stays in this browser and is never sent to the server.
         </p>
 
         <form className="form" onSubmit={onSubmit} noValidate>

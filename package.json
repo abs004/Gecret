@@ -14,7 +14,6 @@
     "db:migrate:local": "wrangler d1 migrations apply gecret-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply gecret-db --remote",
     "owner:dev": "node scripts/create-dev-owner.mjs",
-    "owner:remote": "node scripts/create-remote-owner.mjs",
     "owner:remove": "node scripts/remove-remote-owner.mjs",
     "invite:dev": "node scripts/create-invite.mjs local",
     "invite:remote": "node scripts/create-invite.mjs remote",

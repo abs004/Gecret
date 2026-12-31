@@ -442,8 +442,8 @@ export default function SetupPage() {
               )}
             </button>
             <p className="privacy-note">
-              Your keys are generated in this browser. Only your public key and a hash of your login key
-              are sent to the server.
+              Your keys are generated in this browser. Only the invite code, your handle and profile, your
+              public key and a hash of your login key are sent to the server.
             </p>
           </form>
         ) : null}
@@ -520,7 +520,8 @@ export default function SetupPage() {
             </button>
             <p className="privacy-note">
               The recovery code stays on this screen and is never sent to the server. After you
-              continue, it won't be shown again.
+              continue, it won't be shown again. The server stores your public key, profile and a hash
+              of your login key.
             </p>
           </form>
         ) : null}

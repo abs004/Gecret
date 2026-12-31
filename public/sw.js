@@ -36,6 +36,7 @@ const PRECACHE_URLS = [
   "/assets/favicon-16x16.png",
   "/fonts/fredoka-latin-400.woff2",
   "/fonts/baloo-chettan-2-malayalam-400.woff2",
+  "/fonts/poppins-latin-600.woff2",
 ];
 
 const FALLBACK_HTML =

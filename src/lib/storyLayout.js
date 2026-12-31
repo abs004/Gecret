@@ -7,10 +7,13 @@
 
 export const STORY_LATIN_FONT_FAMILY = "Fredoka";
 export const STORY_MALAYALAM_FONT_FAMILY = "Baloo Chettan 2";
+export const STORY_TITLE_FONT_FAMILY = "Poppins";
 export const STORY_SYSTEM_FONT_STACK =
   'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Malayalam", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 export const STORY_FONT_STACK = `"${STORY_LATIN_FONT_FAMILY}", "${STORY_MALAYALAM_FONT_FAMILY}", ${STORY_SYSTEM_FONT_STACK}`;
 export const STORY_FONT_WEIGHT = 400;
+export const STORY_TITLE_FONT_STACK = `"${STORY_TITLE_FONT_FAMILY}", ${STORY_FONT_STACK}`;
+export const STORY_TITLE_FONT_WEIGHT = 600;
 export const STORY_HEADER_TITLE = "Send me anonymous messages";
 
 export const STORY_GEOMETRY = Object.freeze({
@@ -24,15 +27,13 @@ export const STORY_GEOMETRY = Object.freeze({
   logo: Object.freeze({
     size: 64,
     radius: 18,
-    gap: 28,
   }),
   header: Object.freeze({
-    titleFontSize: 30,
+    titleFontSize: 40,
     titleLineHeightRatio: 1.3,
     logoGap: 20,
-    dividerGapTop: 20,
-    dividerGapBottom: 28,
-    dividerThickness: 2,
+    edgeSpacing: 24,
+    messageGap: 28,
   }),
   marker: Object.freeze({
     fontSize: 24,
@@ -206,50 +207,42 @@ function maxBoxHeightForWidth(width, maxHeight = STORY_GEOMETRY.maxHeight) {
 }
 
 /**
- * Lay out the NGL-style header: the title is centred in the space beside the
- * logo (so they never overlap) and wraps on narrow cards, then a thin divider
- * sits below the row. `height` is the vertical space from the top padding down
- * to where the message starts; `bottom` is that message-top coordinate.
+ * Lay out the NGL-style header: the title is left-aligned at the top left in
+ * Poppins 600 and wraps within the space beside the logo, which sits at the top
+ * right vertically centred with the title block. `edge` is the full-width
+ * boundary where the coloured header ends and the message background begins;
+ * `bottom` is where the message text starts and `height` is the vertical space
+ * consumed between the top padding and `bottom`.
  */
-export function layoutStoryHeader({ width, measure }) {
+export function layoutStoryHeader({ width, measure, titleMeasure = measure }) {
   if (!(width > 0) || !Number.isFinite(width)) {
     throw new RangeError("Invalid story width.");
   }
   const { padding, logo: logoSpec, header: headerSpec } = STORY_GEOMETRY;
   const contentWidth = width - padding * 2;
-  // Keep the title truly centred on the card while reserving a mirror of the
-  // logo+gap strip on both sides, so no title line can ever run into the logo.
   const titleMaxWidth = Math.max(
     1,
-    contentWidth - (logoSpec.size + headerSpec.logoGap) * 2,
+    contentWidth - logoSpec.size - headerSpec.logoGap,
   );
   const fontSize = headerSpec.titleFontSize;
   const lineHeight = Math.max(1, Math.round(fontSize * headerSpec.titleLineHeightRatio));
   const wrapped = wrapText(STORY_HEADER_TITLE, {
     maxWidth: titleMaxWidth,
     fontSize,
-    measure,
+    measure: titleMeasure,
   });
   const lines = wrapped.length > 0 ? wrapped : [{ text: "", width: 0 }];
   const titleHeight = lines.length * lineHeight;
   const rowHeight = Math.max(logoSpec.size, titleHeight);
   const titleTop = padding + (rowHeight - titleHeight) / 2;
-  const centerX = width / 2;
-  const titleLeft = centerX - titleMaxWidth / 2;
   const logo = {
     x: width - padding - logoSpec.size,
     y: padding + (rowHeight - logoSpec.size) / 2,
     size: logoSpec.size,
     radius: logoSpec.radius,
   };
-  const dividerY = padding + rowHeight + headerSpec.dividerGapTop;
-  const divider = {
-    x1: padding,
-    x2: width - padding,
-    y: dividerY,
-    thickness: headerSpec.dividerThickness,
-  };
-  const bottom = dividerY + headerSpec.dividerThickness + headerSpec.dividerGapBottom;
+  const edge = padding + rowHeight + headerSpec.edgeSpacing;
+  const bottom = edge + headerSpec.messageGap;
 
   return {
     title: {
@@ -259,13 +252,12 @@ export function layoutStoryHeader({ width, measure }) {
       lineHeight,
       height: titleHeight,
       top: titleTop,
-      left: titleLeft,
+      left: padding,
       maxWidth: titleMaxWidth,
-      centerX,
     },
     logo,
-    divider,
     rowHeight,
+    edge,
     height: bottom - padding,
     bottom,
   };
@@ -281,6 +273,7 @@ export function layoutStoryHeader({ width, measure }) {
 export function layoutStoryCard({
   message,
   measure,
+  titleMeasure = measure,
   maxWidth: maxWidthOption = STORY_GEOMETRY.maxWidth,
   maxHeight: maxHeightOption = STORY_GEOMETRY.maxHeight,
 }) {
@@ -309,7 +302,11 @@ export function layoutStoryCard({
   // many lines the title wraps to, so recompute it as the width changes.
   const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
   const heightAtMaxFontForWidth = (candidateWidth) => {
-    const candidateHeader = layoutStoryHeader({ width: candidateWidth, measure });
+    const candidateHeader = layoutStoryHeader({
+      width: candidateWidth,
+      measure,
+      titleMeasure,
+    });
     return {
       header: candidateHeader,
       height:
@@ -318,7 +315,7 @@ export function layoutStoryCard({
         (hasText ? unwrapped.length * maxLineHeight : 0),
     };
   };
-  let header = layoutStoryHeader({ width, measure });
+  let header = layoutStoryHeader({ width, measure, titleMeasure });
   let heightAtMaxFont = heightAtMaxFontForWidth(width).height;
   for (
     let attempt = 0;
@@ -547,6 +544,7 @@ export function layoutStoryParts(
   parts,
   {
     measure,
+    titleMeasure = measure,
     maxWidth: maxWidthOption = STORY_GEOMETRY.maxWidth,
     maxHeight: maxHeightOption = STORY_GEOMETRY.maxHeight,
   },
@@ -578,7 +576,11 @@ export function layoutStoryParts(
   let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
   const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
   const heightAtMaxFontForWidth = (candidateWidth) => {
-    const candidateHeader = layoutStoryHeader({ width: candidateWidth, measure });
+    const candidateHeader = layoutStoryHeader({
+      width: candidateWidth,
+      measure,
+      titleMeasure,
+    });
     const firstLineCount = unwrappedParts[0]?.length ?? 0;
     const laterLineCount = unwrappedParts
       .slice(1)
@@ -591,7 +593,7 @@ export function layoutStoryParts(
       ),
     };
   };
-  let header = layoutStoryHeader({ width, measure });
+  let header = layoutStoryHeader({ width, measure, titleMeasure });
   let heightAtMaxFont = heightAtMaxFontForWidth(width).height;
   for (
     let attempt = 0;

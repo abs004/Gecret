@@ -96,46 +96,52 @@ function drawMarker(ctx, marker, theme, fontStack) {
   ctx.restore();
 }
 
-function drawStoryHeader(ctx, header, logo, theme, fontStack) {
+function drawStoryHeader(ctx, header, logo, theme, titleFont) {
   if (!header) return;
-  const { title, divider } = header;
+  const { title } = header;
 
   ctx.save();
   ctx.fillStyle = theme.text;
-  ctx.font = `${STORY_FONT_WEIGHT} ${title.fontSize}px ${fontStack}`;
-  ctx.textAlign = "center";
+  ctx.font = `${titleFont.weight} ${title.fontSize}px ${titleFont.stack}`;
+  ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
   let y = title.top;
   for (const line of title.lines) {
     const baseline = y + title.lineHeight / 2 + title.fontSize * 0.33;
-    ctx.fillText(line.text, title.centerX, baseline);
+    ctx.fillText(line.text, title.left, baseline);
     y += title.lineHeight;
   }
   ctx.restore();
 
-  drawLogo(ctx, logo, header.logo, theme, fontStack);
-
-  ctx.save();
-  ctx.fillStyle = theme.border;
-  ctx.fillRect(divider.x1, divider.y, divider.x2 - divider.x1, divider.thickness);
-  ctx.restore();
+  drawLogo(ctx, logo, header.logo, theme, titleFont.stack);
 }
 
-function drawMessageBox(ctx, story, logo, theme, fontStack) {
-  const { width, height, radius, message } = story;
-
-  ctx.clearRect(0, 0, width, height);
-
-  // Fill only the rounded box. Pixels outside the corners stay fully transparent.
-  ctx.save();
-  const fill = ctx.createLinearGradient(0, 0, 0, height);
-  const lastStop = Math.max(1, theme.background.length - 1);
-  theme.background.forEach((color, index) => {
+function fillGradientRegion(ctx, colors, top, height, width) {
+  const stops = Array.isArray(colors) ? colors : [colors];
+  const fill = ctx.createLinearGradient(0, top, 0, top + height);
+  const lastStop = Math.max(1, stops.length - 1);
+  stops.forEach((color, index) => {
     fill.addColorStop(index / lastStop, color);
   });
   ctx.fillStyle = fill;
+  ctx.fillRect(0, top, width, height);
+}
+
+function drawMessageBox(ctx, story, logo, theme, fontStack, titleFont) {
+  const { width, height, radius, message, header } = story;
+
+  ctx.clearRect(0, 0, width, height);
+
+  // Clip both background regions to the rounded outer box so the full-width
+  // header/message edge never breaks the rounded corners or the transparency.
+  ctx.save();
   roundedRectPath(ctx, 0, 0, width, height, radius);
-  ctx.fill();
+  ctx.clip();
+  const messageTop = header ? header.edge : 0;
+  fillGradientRegion(ctx, theme.background, messageTop, height - messageTop, width);
+  if (header) {
+    fillGradientRegion(ctx, theme.headerBackground, 0, header.edge, width);
+  }
   ctx.restore();
 
   ctx.save();
@@ -145,7 +151,7 @@ function drawMessageBox(ctx, story, logo, theme, fontStack) {
   ctx.stroke();
   ctx.restore();
 
-  drawStoryHeader(ctx, story.header, logo, theme, fontStack);
+  drawStoryHeader(ctx, header, logo, theme, titleFont);
   drawMarker(ctx, story.marker, theme, fontStack);
 
   if (message.lines.length > 0) {
@@ -164,9 +170,9 @@ function drawMessageBox(ctx, story, logo, theme, fontStack) {
   }
 }
 
-function createCanvasMeasure(ctx, fontStack) {
+function createCanvasMeasure(ctx, fontStack, fontWeight = STORY_FONT_WEIGHT) {
   return (text, fontSize) => {
-    ctx.font = `${STORY_FONT_WEIGHT} ${fontSize}px ${fontStack}`;
+    ctx.font = `${fontWeight} ${fontSize}px ${fontStack}`;
     return ctx.measureText(text).width;
   };
 }
@@ -200,7 +206,12 @@ async function prepareStory({ message, split, themeId, bounds = null }) {
   ]);
 
   const fontStack = fontResult.fontStack || STORY_SYSTEM_FONT_STACK;
-  const measure = createCanvasMeasure(measureCtx, fontStack);
+  const titleFont = {
+    stack: fontResult.titleFontStack || fontStack,
+    weight: fontResult.titleFontWeight || STORY_FONT_WEIGHT,
+  };
+  const measure = createCanvasMeasure(measureCtx, fontStack, STORY_FONT_WEIGHT);
+  const titleMeasure = createCanvasMeasure(measureCtx, titleFont.stack, titleFont.weight);
   const boundsOptions = bounds
     ? { maxWidth: bounds.maxWidth, maxHeight: bounds.maxHeight }
     : {};
@@ -209,13 +220,13 @@ async function prepareStory({ message, split, themeId, bounds = null }) {
     const parts = splitStoryMessage(message);
     stories =
       parts.length > 1
-        ? layoutStoryParts(parts, { measure, ...boundsOptions })
-        : [layoutStoryCard({ message, measure, ...boundsOptions })];
+        ? layoutStoryParts(parts, { measure, titleMeasure, ...boundsOptions })
+        : [layoutStoryCard({ message, measure, titleMeasure, ...boundsOptions })];
   } else {
-    stories = [layoutStoryCard({ message, measure, ...boundsOptions })];
+    stories = [layoutStoryCard({ message, measure, titleMeasure, ...boundsOptions })];
   }
 
-  return { theme, fontStack, logo, stories };
+  return { theme, fontStack, titleFont, logo, stories };
 }
 
 /**
@@ -301,7 +312,14 @@ export async function createStoryPhotoLayers({
     if (!ctx) throw new Error("Canvas is unavailable.");
     canvas.width = story.width;
     canvas.height = story.height;
-    drawMessageBox(ctx, story, prepared.logo, prepared.theme, prepared.fontStack);
+    drawMessageBox(
+      ctx,
+      story,
+      prepared.logo,
+      prepared.theme,
+      prepared.fontStack,
+      prepared.titleFont,
+    );
     layers.push({ canvas, width: story.width, height: story.height });
   }
   return layers;
@@ -359,7 +377,11 @@ export async function createStoryBlobs({
     return createStoryPhotoBlobs({ layers, photo, transform, boxScale, dim });
   }
 
-  const { theme, fontStack, logo, stories } = await prepareStory({ message, split, themeId });
+  const { theme, fontStack, titleFont, logo, stories } = await prepareStory({
+    message,
+    split,
+    themeId,
+  });
 
   const blobs = [];
   for (const story of stories) {
@@ -370,7 +392,7 @@ export async function createStoryBlobs({
     // Setting the dimensions resets context state; drawMessageBox configures it again.
     canvas.width = story.width;
     canvas.height = story.height;
-    drawMessageBox(ctx, story, logo, theme, fontStack);
+    drawMessageBox(ctx, story, logo, theme, fontStack, titleFont);
     blobs.push(await canvasToBlob(canvas));
   }
   return blobs;

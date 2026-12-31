@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * TEMPORARY test tool: delete an owner and all of its submissions from the REMOTE
- * D1 database. To be replaced by the invite + setup flow.
+ * Delete an owner, all of its submissions and its push subscriptions from the REMOTE
+ * D1 database. New owners should normally be created through an invite and /setup.
  *
  *   npm run owner:remove -- <handle>
  *
- * Asks for confirmation before touching the remote database.
+ * Asks for an explicit y confirmation before touching the remote database. Expired
+ * rate-limit buckets are left to expire (daily/hourly windows) or the daily cleanup.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";

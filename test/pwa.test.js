@@ -447,6 +447,7 @@ test("service worker installs without skipWaiting and precaches only shell, font
     "/site.webmanifest",
     "/fonts/fredoka-latin-400.woff2",
     "/fonts/baloo-chettan-2-malayalam-400.woff2",
+    "/fonts/poppins-latin-600.woff2",
     "/assets/android-chrome-192x192.png",
     "/assets/android-chrome-512x512.png",
     "/assets/android-chrome-maskable-512x512.png",
@@ -658,6 +659,7 @@ test("service worker cache-first caches only allowed assets and fonts", async ()
     "/assets/StoryCardExport-def456.js",
     "/assets/favicon-32x32.png",
     "/fonts/fredoka-latin-400.woff2",
+    "/fonts/poppins-latin-600.woff2",
     "/site.webmanifest",
   ]) {
     const event = makeEvent({ request: makeRequest(url) });
@@ -669,6 +671,7 @@ test("service worker cache-first caches only allowed assets and fonts", async ()
   const cachedUrls = caches.calls.puts.map((put) => put.url);
   assert.ok(cachedUrls.includes(`${ORIGIN}/assets/index-abc123.js`));
   assert.ok(cachedUrls.includes(`${ORIGIN}/fonts/fredoka-latin-400.woff2`));
+  assert.ok(cachedUrls.includes(`${ORIGIN}/fonts/poppins-latin-600.woff2`));
   assert.ok(cachedUrls.includes(`${ORIGIN}/assets/favicon-32x32.png`));
 
   const fetchesBefore = sw.fetches.length;

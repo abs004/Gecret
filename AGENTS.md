@@ -30,6 +30,25 @@ Messages are English, Manglish and Malayalam script.
    Strict CSP. Referrer-Policy: no-referrer.
 8. Use WebCrypto only. Never invent crypto. Never log or print secrets.
 
+## Privacy limits (state honestly in docs and UI)
+- End-to-end encryption protects message text from the server, but the person or
+  account that controls the deployed Worker/site code could serve code that
+  captures plaintext or keys before encryption. The code is only as trustworthy
+  as whoever deploys and maintains it.
+- The server stores ciphertext, owner id, UTC day and server-set sending time;
+  owner accounts store handle, display name, optional blurb, public key, login
+  key hash and push subscriptions (endpoint + p256dh/auth). Invite codes are
+  stored only as SHA-256 hashes. HMAC rate-limit buckets are stored and expire
+  with their windows.
+- Cloudflare and push services (Google/Mozilla/Apple/Microsoft) see connection
+  or delivery metadata as network providers; the app itself does not log
+  requests or store raw IPs, and observability is disabled.
+- Deleting a message, resetting keys or removing an owner deletes live rows,
+  but deleted rows may persist in D1 backups / point-in-time recovery until
+  those backups expire. Deletion cannot be guaranteed across backups.
+- Anyone with access to an unlocked owner device, the IndexedDB session or the
+  recovery code can read the inbox.
+
 ## Stack and constraints
 - React + Vite frontend served as static assets by a single Cloudflare Worker,
   which also serves the /api routes and runs a daily cron trigger for cleanup.
@@ -54,9 +73,17 @@ Messages are English, Manglish and Malayalam script.
 - The sent screen links to G-Chat with ?ref=gecret as a subtle, low-contrast text link (not a button).
 
 ## Roadmap
-1. Sending side (public form, crypto, submit endpoint, rate limits)
-2. Owner side (invites, setup, login, inbox with decryption)
-3. PWA install, daily cleanup, story-card export (done); web push alerts (done)
+1. Sending side (public form, crypto, submit endpoint, rate limits) — done
+2. Owner side (invites, setup, login, inbox with decryption, recovery, key reset,
+   copy link, message delete) — done
+3. PWA install/offline shell, daily cleanup, story-card export (transparent PNG,
+   local background photo, six themes, split parts), web push alerts — done
+
+All planned product roadmap items are built. Launch readiness now means
+deployment, real secrets in Wrangler, applying remote D1 migrations, checking
+the production `.env.production` values (including the VAPID key pair), and
+documenting the privacy limits above honestly. The temporary `owner:remote`
+script was removed; owner removal stays available as `npm run owner:remove`.
 
 ## Working agreements
 - Run build and tests before saying a task is done, and summarize changes.

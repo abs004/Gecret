@@ -6,18 +6,29 @@ import { fileURLToPath } from "node:url";
 import {
   STORY_LATIN_SAMPLE,
   STORY_MALAYALAM_SAMPLE,
+  STORY_TITLE_SAMPLE,
   hasLatinText,
   hasMalayalamText,
   loadStoryFonts,
 } from "../src/lib/storyFonts.js";
 import {
   STORY_FONT_STACK,
+  STORY_HEADER_TITLE,
   STORY_SYSTEM_FONT_STACK,
+  STORY_TITLE_FONT_STACK,
+  STORY_TITLE_FONT_WEIGHT,
 } from "../src/lib/storyLayout.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function makeFontSet({ latin = [{}], malayalam = [{}], failLatin = false, failMalayalam = false } = {}) {
+function makeFontSet({
+  latin = [{}],
+  malayalam = [{}],
+  title = [{}],
+  failLatin = false,
+  failMalayalam = false,
+  failTitle = false,
+} = {}) {
   const calls = [];
   return {
     calls,
@@ -31,26 +42,37 @@ function makeFontSet({ latin = [{}], malayalam = [{}], failLatin = false, failMa
           ? Promise.reject(new Error("Malayalam font failed"))
           : Promise.resolve(malayalam);
       }
+      if (font.includes("Poppins")) {
+        return failTitle
+          ? Promise.reject(new Error("Title font failed"))
+          : Promise.resolve(title);
+      }
       return Promise.resolve([]);
     },
   };
 }
 
-test("loadStoryFonts awaits both Fredoka and Baloo Chettan 2 at weight 400", async () => {
+test("loadStoryFonts awaits Fredoka, Baloo Chettan 2 and Poppins 600 before layout", async () => {
   const fontSet = makeFontSet();
   const result = await loadStoryFonts("Hello ente jeevitham", { fontSet });
 
   assert.equal(result.loaded, true);
   assert.equal(result.latinLoaded, true);
   assert.equal(result.malayalamLoaded, true);
+  assert.equal(result.titleLoaded, true);
   assert.equal(result.fontStack, STORY_FONT_STACK);
+  assert.equal(result.titleFontStack, STORY_TITLE_FONT_STACK);
+  assert.equal(result.titleFontWeight, STORY_TITLE_FONT_WEIGHT);
   assert.deepEqual(
     fontSet.calls.map((call) => call.font),
-    ['400 16px "Fredoka"', '400 16px "Baloo Chettan 2"'],
+    ['400 16px "Fredoka"', '400 16px "Baloo Chettan 2"', '600 16px "Poppins"'],
   );
-  // The actual Latin message text is passed to Fredoka; Malayalam is warmed too.
+  // The actual Latin message text is passed to Fredoka; Malayalam and the title
+  // face are warmed with representative text so layout never starts mid-load.
   assert.equal(fontSet.calls[0].text, "Hello ente jeevitham");
   assert.equal(fontSet.calls[1].text, STORY_MALAYALAM_SAMPLE);
+  assert.equal(fontSet.calls[2].text, STORY_TITLE_SAMPLE);
+  assert.equal(STORY_TITLE_SAMPLE, STORY_HEADER_TITLE);
 });
 
 test("loadStoryFonts passes actual Malayalam text to Baloo Chettan 2", async () => {
@@ -89,6 +111,19 @@ test("loadStoryFonts falls back to system fonts when either face fails or is mis
   const unavailable = await loadStoryFonts("Hello", { fontSet: null });
   assert.equal(unavailable.loaded, false);
   assert.equal(unavailable.fontStack, STORY_SYSTEM_FONT_STACK);
+  assert.equal(unavailable.titleFontWeight, 400);
+});
+
+test("title font failure falls back to weight 400 without synthetic bold", async () => {
+  for (const options of [{ failTitle: true }, { title: [] }]) {
+    const fontSet = makeFontSet(options);
+    const result = await loadStoryFonts("Hello", { fontSet });
+    assert.equal(result.titleLoaded, false);
+    assert.equal(result.loaded, false);
+    assert.equal(result.fontStack, STORY_FONT_STACK);
+    assert.equal(result.titleFontStack, STORY_FONT_STACK);
+    assert.equal(result.titleFontWeight, 400);
+  }
 });
 
 test("loadStoryFonts times out to system fonts if a font request stalls", async () => {
@@ -116,19 +151,25 @@ test("self-hosted woff2 fonts and OFL licences exist and CSS stays local", () =>
   for (const file of [
     "fredoka-latin-400.woff2",
     "baloo-chettan-2-malayalam-400.woff2",
+    "poppins-latin-600.woff2",
     "Fredoka-OFL.txt",
     "BalooChettan2-OFL.txt",
+    "Poppins-OFL.txt",
   ]) {
     const fullPath = path.join(fontsDir, file);
     assert.ok(existsSync(fullPath), `${file} exists`);
     assert.ok(readFileSync(fullPath).length > 0, `${file} is not empty`);
   }
-  for (const licence of ["Fredoka-OFL.txt", "BalooChettan2-OFL.txt"]) {
+  for (const licence of ["Fredoka-OFL.txt", "BalooChettan2-OFL.txt", "Poppins-OFL.txt"]) {
     const text = readFileSync(path.join(fontsDir, licence), "utf8");
     assert.match(text, /SIL Open Font License, Version 1\.1/);
     assert.match(text, /Copyright \d{4}/);
   }
-  for (const woff2 of ["fredoka-latin-400.woff2", "baloo-chettan-2-malayalam-400.woff2"]) {
+  for (const woff2 of [
+    "fredoka-latin-400.woff2",
+    "baloo-chettan-2-malayalam-400.woff2",
+    "poppins-latin-600.woff2",
+  ]) {
     const bytes = readFileSync(path.join(fontsDir, woff2));
     assert.equal(bytes.subarray(0, 4).toString("ascii"), "wOF2");
   }
@@ -136,9 +177,12 @@ test("self-hosted woff2 fonts and OFL licences exist and CSS stays local", () =>
   const css = readFileSync(path.join(root, "src", "inboxFonts.css"), "utf8");
   assert.match(css, /font-family:\s*"Fredoka"/);
   assert.match(css, /font-family:\s*"Baloo Chettan 2"/);
+  assert.match(css, /font-family:\s*"Poppins"/);
   assert.equal((css.match(/font-weight:\s*400/g) || []).length, 2);
+  assert.equal((css.match(/font-weight:\s*600/g) || []).length, 1);
   assert.match(css, /url\("\/fonts\/fredoka-latin-400\.woff2"\)/);
   assert.match(css, /url\("\/fonts\/baloo-chettan-2-malayalam-400\.woff2"\)/);
+  assert.match(css, /url\("\/fonts\/poppins-latin-600\.woff2"\)/);
   assert.doesNotMatch(css, /fonts\.googleapis\.com|fonts\.gstatic\.com|@import/i);
 
   const headers = readFileSync(path.join(root, "public", "_headers"), "utf8");

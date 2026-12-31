@@ -11,3 +11,10 @@ dist/
 .dev.vars
 .dev.vars.*
 !.dev.vars.example
+
+# OS / editor / test artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+coverage/
