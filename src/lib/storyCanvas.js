@@ -1,8 +1,8 @@
 /**
  * Draw the story message box to a transparent PNG entirely in the browser.
  *
- * No message content leaves the page. The only network request is the same-origin
- * Gecret logo asset and the self-hosted story fonts.
+ * No message content leaves the page. The only network request is the
+ * self-hosted story fonts.
  */
 import { loadStoryFonts } from "./storyFonts.js";
 import {
@@ -23,23 +23,6 @@ import {
 } from "./storyPhoto.js";
 import { DEFAULT_STORY_THEME_ID, getStoryTheme } from "./storyThemes.js";
 
-const LOGO_SRC = "/assets/gecret-logo-256.webp";
-let logoPromise = null;
-
-export function loadStoryLogo() {
-  if (typeof Image === "undefined") return Promise.resolve(null);
-  if (!logoPromise) {
-    logoPromise = new Promise((resolve) => {
-      const image = new Image();
-      image.decoding = "async";
-      image.onload = () => resolve(image);
-      image.onerror = () => resolve(null);
-      image.src = LOGO_SRC;
-    });
-  }
-  return logoPromise;
-}
-
 function roundedRectPath(ctx, x, y, width, height, radius) {
   const r = Math.max(0, Math.min(radius, width / 2, height / 2));
   ctx.beginPath();
@@ -49,40 +32,6 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
   ctx.arcTo(x, y + height, x, y, r);
   ctx.arcTo(x, y, x + width, y, r);
   ctx.closePath();
-}
-
-function drawLogo(ctx, logo, box, theme, fontStack) {
-  ctx.save();
-  roundedRectPath(ctx, box.x, box.y, box.size, box.size, box.radius);
-  if (logo) {
-    ctx.clip();
-    ctx.drawImage(logo, box.x, box.y, box.size, box.size);
-  } else {
-    ctx.fillStyle = "#02dd82";
-    ctx.fill();
-    ctx.fillStyle = "#04211d";
-    // Weight 400 only: never synthesize a bold face for the fallback mark.
-    ctx.font = `${STORY_FONT_WEIGHT} ${Math.round(box.size * 0.58)}px ${fontStack}`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("G", box.x + box.size / 2, box.y + box.size / 2 + 3);
-  }
-  ctx.restore();
-
-  // A small ring keeps the logo distinct on every background.
-  ctx.save();
-  ctx.strokeStyle = theme.logoRing;
-  ctx.lineWidth = 3;
-  roundedRectPath(
-    ctx,
-    box.x + 1.5,
-    box.y + 1.5,
-    box.size - 3,
-    box.size - 3,
-    Math.max(0, box.radius - 1.5),
-  );
-  ctx.stroke();
-  ctx.restore();
 }
 
 function drawMarker(ctx, marker, theme, fontStack) {
@@ -96,24 +45,23 @@ function drawMarker(ctx, marker, theme, fontStack) {
   ctx.restore();
 }
 
-function drawStoryHeader(ctx, header, logo, theme, titleFont) {
+function drawStoryHeader(ctx, header, theme, titleFont) {
   if (!header) return;
   const { title } = header;
+  const centerX = title.left + title.maxWidth / 2;
 
   ctx.save();
   ctx.fillStyle = theme.text;
   ctx.font = `${titleFont.weight} ${title.fontSize}px ${titleFont.stack}`;
-  ctx.textAlign = "left";
+  ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";
   let y = title.top;
   for (const line of title.lines) {
     const baseline = y + title.lineHeight / 2 + title.fontSize * 0.33;
-    ctx.fillText(line.text, title.left, baseline);
+    ctx.fillText(line.text, centerX, baseline);
     y += title.lineHeight;
   }
   ctx.restore();
-
-  drawLogo(ctx, logo, header.logo, theme, titleFont.stack);
 }
 
 function fillGradientRegion(ctx, colors, top, height, width) {
@@ -127,7 +75,7 @@ function fillGradientRegion(ctx, colors, top, height, width) {
   ctx.fillRect(0, top, width, height);
 }
 
-function drawMessageBox(ctx, story, logo, theme, fontStack, titleFont) {
+function drawMessageBox(ctx, story, theme, fontStack, titleFont) {
   const { width, height, radius, message, header } = story;
 
   ctx.clearRect(0, 0, width, height);
@@ -151,19 +99,20 @@ function drawMessageBox(ctx, story, logo, theme, fontStack, titleFont) {
   ctx.stroke();
   ctx.restore();
 
-  drawStoryHeader(ctx, header, logo, theme, titleFont);
+  drawStoryHeader(ctx, header, theme, titleFont);
   drawMarker(ctx, story.marker, theme, fontStack);
 
   if (message.lines.length > 0) {
+    const messageCenterX = message.left + message.maxWidth / 2;
     ctx.save();
-    ctx.textAlign = "left";
+    ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = theme.text;
     ctx.font = `${STORY_FONT_WEIGHT} ${message.fontSize}px ${fontStack}`;
     let y = message.top;
     for (const line of message.lines) {
       const baseline = y + message.lineHeight / 2 + message.fontSize * 0.33;
-      ctx.fillText(line.text, message.left, baseline);
+      ctx.fillText(line.text, messageCenterX, baseline);
       y += message.lineHeight;
     }
     ctx.restore();
@@ -196,10 +145,9 @@ async function prepareStory({ message, split, themeId, bounds = null }) {
   const measureCtx = measureCanvas.getContext("2d");
   if (!measureCtx) throw new Error("Canvas is unavailable.");
 
-  // Await both message fonts before measuring, wrapping, splitting or drawing.
-  const [fontResult, logo] = await Promise.all([
+  // Await the story fonts before measuring, wrapping, splitting or drawing.
+  const [fontResult] = await Promise.all([
     loadStoryFonts(message),
-    loadStoryLogo(),
     document.fonts && document.fonts.ready
       ? Promise.resolve(document.fonts.ready).catch(() => {})
       : Promise.resolve(),
@@ -226,7 +174,7 @@ async function prepareStory({ message, split, themeId, bounds = null }) {
     stories = [layoutStoryCard({ message, measure, titleMeasure, ...boundsOptions })];
   }
 
-  return { theme, fontStack, titleFont, logo, stories };
+  return { theme, fontStack, titleFont, stories };
 }
 
 /**
@@ -312,14 +260,7 @@ export async function createStoryPhotoLayers({
     if (!ctx) throw new Error("Canvas is unavailable.");
     canvas.width = story.width;
     canvas.height = story.height;
-    drawMessageBox(
-      ctx,
-      story,
-      prepared.logo,
-      prepared.theme,
-      prepared.fontStack,
-      prepared.titleFont,
-    );
+    drawMessageBox(ctx, story, prepared.theme, prepared.fontStack, prepared.titleFont);
     layers.push({ canvas, width: story.width, height: story.height });
   }
   return layers;
@@ -377,7 +318,7 @@ export async function createStoryBlobs({
     return createStoryPhotoBlobs({ layers, photo, transform, boxScale, dim });
   }
 
-  const { theme, fontStack, titleFont, logo, stories } = await prepareStory({
+  const { theme, fontStack, titleFont, stories } = await prepareStory({
     message,
     split,
     themeId,
@@ -392,7 +333,7 @@ export async function createStoryBlobs({
     // Setting the dimensions resets context state; drawMessageBox configures it again.
     canvas.width = story.width;
     canvas.height = story.height;
-    drawMessageBox(ctx, story, logo, theme, fontStack, titleFont);
+    drawMessageBox(ctx, story, theme, fontStack, titleFont);
     blobs.push(await canvasToBlob(canvas));
   }
   return blobs;

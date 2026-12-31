@@ -16,7 +16,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#263243",
     text: "#e6edf5",
     marker: "#9fb0c3",
-    logoRing: "rgba(255, 255, 255, 0.7)",
   }),
   Object.freeze({
     id: "light",
@@ -26,7 +25,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#c5d0de",
     text: "#0b1220",
     marker: "#3f4c5f",
-    logoRing: "rgba(15, 23, 42, 0.7)",
   }),
   Object.freeze({
     id: "mint",
@@ -36,7 +34,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#2a8f76",
     text: "#f0fff9",
     marker: "#d4fbe9",
-    logoRing: "rgba(240, 255, 249, 0.85)",
   }),
   Object.freeze({
     id: "violet",
@@ -46,7 +43,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#7a55b0",
     text: "#f7f0ff",
     marker: "#e0ccff",
-    logoRing: "rgba(247, 240, 255, 0.8)",
   }),
   Object.freeze({
     id: "sunset",
@@ -56,7 +52,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#c25a2f",
     text: "#fff5e9",
     marker: "#ffd7b8",
-    logoRing: "rgba(255, 245, 233, 0.8)",
   }),
   Object.freeze({
     id: "ocean",
@@ -66,7 +61,6 @@ export const STORY_THEMES = Object.freeze([
     border: "#1e7b9e",
     text: "#ecf8ff",
     marker: "#b5e6ff",
-    logoRing: "rgba(236, 248, 255, 0.85)",
   }),
 ]);
 

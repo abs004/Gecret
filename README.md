@@ -436,19 +436,29 @@ and works entirely in the owner's browser:
   files over 50 MB are rejected, unreadable formats show a clear error, and the photo
   is held only in memory — never uploaded, logged or persisted.
 - **Header and themes**: every card and split part 1 has the NGL-style title **“Send me
-  anonymous messages”** in self-hosted **Poppins 600** (40px, left-aligned) with the
-  small Gecret logo at top-right; later split parts show only the message and a bottom
-  page marker. Six swatches choose **Dark** (default), **Light**, **Mint**, **Violet**,
-  **Sunset** or **Ocean**, each with matching header/message gradients, clipped rounded
-  corners, readable contrast and a visible logo ring. The chosen theme is remembered in
-  `localStorage` (`gecret.storyTheme`) with silent fallback.
-- **Sizing and splitting**: width is sized from content between 480px and 1080px with
-  even 56px padding; height follows wrapped text and is capped at 9:16 (1920px at
-  1080px wide). Wrapping uses `Intl.Segmenter` grapheme clusters (emoji ZWJ, flags,
-  Malayalam conjuncts, Manglish), with a 1.5 line-height ratio. Messages of 280+
-  graphemes can optionally **Split into multiple images** (off by default), preferring
-  paragraph/sentence/line/word boundaries; parts share style/width/font, part 1 has
-  the header, each has a page marker, and no text is lost or repeated.
+  anonymous messages”** in self-hosted **Poppins 600** (40px), always on a single
+  centred line in the coloured header band with even 56px padding (no story-card logo).
+  The card is first widened to a minimum width that fits the full title; only when the
+  available width bound (for example the photo safe area) still cannot fit it is the
+  title font reduced until the line fits, never wrapped, clipped or squashed. Later
+  split parts show only the message and a bottom page marker. Six swatches choose
+  **Dark** (default), **Light**, **Mint**, **Violet**, **Sunset** or **Ocean**, each
+  with matching header/message gradients, clipped rounded corners and readable
+  contrast. The chosen theme is remembered in `localStorage` (`gecret.storyTheme`)
+  with silent fallback.
+- **Text and sizing**: message text is centre-aligned horizontally on every line,
+  including wrapped lines, paragraphs, emoji and Malayalam, while preserving hard line
+  breaks and blank lines. Short messages stay vertically balanced in the message area
+  with equal spacing above and below the text block. Width is sized from content and
+  widened to the single-line title minimum, from a 480px base up to 1080px, with even
+  56px padding; height follows wrapped text and is capped at 9:16 (1920px at 1080px
+  wide). Wrapping uses
+  `Intl.Segmenter` grapheme clusters (emoji ZWJ, flags, Malayalam conjuncts, Manglish),
+  with a 1.5 line-height ratio. Messages of 280+ graphemes can optionally **Split into
+  multiple images** (off by default), preferring paragraph/sentence/line/word
+  boundaries; all parts share the same title-driven width, style and font (and the
+  same bounds with the background-photo option), part 1 has the single-line header,
+  each has a page marker, and no text is lost or repeated.
 - **Fonts**: self-hosted Fredoka, Baloo Chettan 2 and Poppins 600 woff2 subsets with
   OFL texts in `public/fonts/`, under the existing `font-src 'self'`. `loadStoryFonts()`
   awaits all three `document.fonts.load` calls before measuring/drawing; on missing or
@@ -460,7 +470,8 @@ and works entirely in the owner's browser:
   apart, with progress and cancellation); Share all uses multi-file share when
   supported. Preview object URLs are revoked on replace/close.
 - **Privacy**: no message or photo bytes are sent to the Worker or any server; only
-  the same-origin Gecret logo and local font files are loaded.
+  the local self-hosted font files are loaded (the app's own header logo and PWA icons
+  are unchanged and are not drawn on story cards).
 
 ## PWA install and offline shell
 
@@ -721,9 +732,12 @@ toggle, authenticated subscribe/unsubscribe shapes, cleanup and privacy notices
 (`push-client.test.js`); Worker push allowlist, payload validation, multi-device owner
 isolation, VAPID JWT + `aes128gcm` round trip, non-blocking failures/404/410 cleanup
 (`push-worker.test.js`); local date/time and legacy date labels (`message-day.test.js`);
-send-link building (`send-link.test.js`); story grapheme wrapping, auto-sizing, Poppins
-header/logo geometry, theme edge/clipped corners, split boundaries/parts, Malayalam
-and 1000-char messages (`story-layout.test.js`); story font loading/fallbacks and local
+send-link building (`send-link.test.js`); story grapheme wrapping, auto-sizing,
+single-line centred Poppins header with title minimum width and shrink fallback,
+centred message lines with preserved blank lines, vertical balance, no story-card
+logo, theme edge/clipped corners, split/photo width consistency, split
+boundaries/parts, Malayalam and 1000-char messages (`story-layout.test.js`); story
+font loading/fallbacks and local
 OFL assets (`story-fonts.test.js`); split downloads/progress/cancellation
 (`story-download.test.js`); background-photo sizing/safe area/EXIF/downscale/errors and
 local-only invariants (`story-photo.test.js`); six story themes, contrast, storage

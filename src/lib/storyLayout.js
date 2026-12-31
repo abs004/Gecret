@@ -24,16 +24,12 @@ export const STORY_GEOMETRY = Object.freeze({
   maxHeightRatio: 16 / 9,
   padding: 56,
   radius: 64,
-  logo: Object.freeze({
-    size: 64,
-    radius: 18,
-  }),
   header: Object.freeze({
     titleFontSize: 40,
     titleLineHeightRatio: 1.3,
-    logoGap: 20,
-    edgeSpacing: 24,
-    messageGap: 28,
+    // Equal to the card padding so the message block stays vertically balanced
+    // inside the message area on short cards and split parts.
+    messageGap: 56,
   }),
   marker: Object.freeze({
     fontSize: 24,
@@ -206,42 +202,59 @@ function maxBoxHeightForWidth(width, maxHeight = STORY_GEOMETRY.maxHeight) {
   return Math.min(maxHeight, Math.floor(width * maxHeightRatio));
 }
 
+function titleWidthAt(titleMeasure, fontSize) {
+  const width = titleMeasure(STORY_HEADER_TITLE, fontSize);
+  return Number.isFinite(width) && width > 0 ? width : 0;
+}
+
 /**
- * Lay out the NGL-style header: the title is left-aligned at the top left in
- * Poppins 600 and wraps within the space beside the logo, which sits at the top
- * right vertically centred with the title block. `edge` is the full-width
- * boundary where the coloured header ends and the message background begins;
- * `bottom` is where the message text starts and `height` is the vertical space
- * consumed between the top padding and `bottom`.
+ * Smallest card width that fits the full title on one line at its preferred size
+ * with even padding. Never exceeds the caller's maxWidth; when the bounds are
+ * narrower than the title, layoutStoryHeader reduces the title size instead.
+ */
+function storyMinWidth({ maxWidth, titleMeasure }) {
+  const { minWidth, padding, header: headerSpec } = STORY_GEOMETRY;
+  const baseMinWidth = Math.min(minWidth, maxWidth);
+  const titleMinWidth = Math.ceil(
+    titleWidthAt(titleMeasure, headerSpec.titleFontSize) + padding * 2,
+  );
+  return Math.min(maxWidth, Math.max(baseMinWidth, titleMinWidth));
+}
+
+/**
+ * Lay out the NGL-style header: the title is always a single centred line in
+ * Poppins 600 inside the coloured header band with even padding. Callers widen
+ * the card first via storyMinWidth; if the width still cannot fit the preferred
+ * title size the title font shrinks until the line fits, never wrapping or
+ * clipping. `edge` is the full-width boundary where the coloured header ends
+ * and the message background begins; `bottom` is where the message text starts
+ * and `height` is the vertical space consumed between the top padding and
+ * `bottom`.
  */
 export function layoutStoryHeader({ width, measure, titleMeasure = measure }) {
   if (!(width > 0) || !Number.isFinite(width)) {
     throw new RangeError("Invalid story width.");
   }
-  const { padding, logo: logoSpec, header: headerSpec } = STORY_GEOMETRY;
-  const contentWidth = width - padding * 2;
-  const titleMaxWidth = Math.max(
-    1,
-    contentWidth - logoSpec.size - headerSpec.logoGap,
-  );
-  const fontSize = headerSpec.titleFontSize;
+  const { padding, header: headerSpec } = STORY_GEOMETRY;
+  const titleMaxWidth = Math.max(1, width - padding * 2);
+  let fontSize = headerSpec.titleFontSize;
+  let titleWidth = titleWidthAt(titleMeasure, fontSize);
+  while (titleWidth > titleMaxWidth + EPSILON && fontSize > 1) {
+    fontSize -= 1;
+    titleWidth = titleWidthAt(titleMeasure, fontSize);
+  }
+  // Absolute safety net for unusual measures: shrink proportionally rather than
+  // ever letting the single title line overflow its content box.
+  if (titleWidth > titleMaxWidth + EPSILON && titleWidth > 0) {
+    fontSize = Math.max(0.01, fontSize * (titleMaxWidth / titleWidth));
+    titleWidth = titleWidthAt(titleMeasure, fontSize);
+  }
   const lineHeight = Math.max(1, Math.round(fontSize * headerSpec.titleLineHeightRatio));
-  const wrapped = wrapText(STORY_HEADER_TITLE, {
-    maxWidth: titleMaxWidth,
-    fontSize,
-    measure: titleMeasure,
-  });
-  const lines = wrapped.length > 0 ? wrapped : [{ text: "", width: 0 }];
-  const titleHeight = lines.length * lineHeight;
-  const rowHeight = Math.max(logoSpec.size, titleHeight);
-  const titleTop = padding + (rowHeight - titleHeight) / 2;
-  const logo = {
-    x: width - padding - logoSpec.size,
-    y: padding + (rowHeight - logoSpec.size) / 2,
-    size: logoSpec.size,
-    radius: logoSpec.radius,
-  };
-  const edge = padding + rowHeight + headerSpec.edgeSpacing;
+  const lines = [{ text: STORY_HEADER_TITLE, width: titleWidth }];
+  const titleHeight = lineHeight;
+  const titleTop = padding;
+  // Equal top and bottom padding keeps the title vertically centred in the band.
+  const edge = padding + titleHeight + padding;
   const bottom = edge + headerSpec.messageGap;
 
   return {
@@ -254,9 +267,8 @@ export function layoutStoryHeader({ width, measure, titleMeasure = measure }) {
       top: titleTop,
       left: padding,
       maxWidth: titleMaxWidth,
+      align: "center",
     },
-    logo,
-    rowHeight,
     edge,
     height: bottom - padding,
     bottom,
@@ -268,7 +280,7 @@ export function layoutStoryHeader({ width, measure, titleMeasure = measure }) {
  * its width/height are the box dimensions, and only pixels inside the rounded corners
  * are opaque. Short messages get a narrower box; tall content widens up to maxWidth
  * before the font auto-shrinks so the height never exceeds a 9:16 portrait ratio.
- * Every card has the title/logo/divider header at the top.
+ * Every card has the centred two-colour title header at the top.
  */
 export function layoutStoryCard({
   message,
@@ -277,15 +289,9 @@ export function layoutStoryCard({
   maxWidth: maxWidthOption = STORY_GEOMETRY.maxWidth,
   maxHeight: maxHeightOption = STORY_GEOMETRY.maxHeight,
 }) {
-  const {
-    padding,
-    radius,
-    message: messageSpec,
-    minWidth: defaultMinWidth,
-    maxHeightRatio,
-  } = STORY_GEOMETRY;
+  const { padding, radius, message: messageSpec, maxHeightRatio } = STORY_GEOMETRY;
   const maxWidth = Math.max(1, Math.min(maxWidthOption, STORY_GEOMETRY.maxWidth));
-  const minWidth = Math.min(defaultMinWidth, maxWidth);
+  const minWidth = storyMinWidth({ maxWidth, titleMeasure });
 
   const normalized = normalizeText(message);
   // Measure each hard line without wrapping to find a natural content width.
@@ -298,8 +304,8 @@ export function layoutStoryCard({
   let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
 
   // If a multi-line message would be taller than its narrow box allows, widen the box
-  // (up to maxWidth) before shrinking the font. The header height depends on how
-  // many lines the title wraps to, so recompute it as the width changes.
+  // (up to maxWidth) before shrinking the font. The header is recomputed as the
+  // width changes so its centred single-line title stays consistent.
   const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
   const heightAtMaxFontForWidth = (candidateWidth) => {
     const candidateHeader = layoutStoryHeader({
@@ -375,6 +381,7 @@ export function layoutStoryCard({
       left: padding,
       maxWidth: contentWidth,
       maxHeight: availableTextHeight,
+      align: "center",
     },
     fits: fittedMessage.fits,
   };
@@ -536,7 +543,7 @@ export function splitStoryMessage(message, { maxPartChars = STORY_SPLIT.maxPartC
 
 /**
  * Lay out split story parts with one shared width and font size. Only part 1
- * carries the title/logo/divider header; later parts show just the message and
+ * carries the centred title header; later parts show just the message and
  * the page marker, with no reserved header space. Multi-part stories get a small
  * page marker at the bottom-left inside the padding.
  */
@@ -552,15 +559,9 @@ export function layoutStoryParts(
   const normalizedParts = parts.map(normalizeText);
   if (normalizedParts.length === 0) return [];
 
-  const {
-    padding,
-    radius,
-    message: messageSpec,
-    minWidth: defaultMinWidth,
-    maxHeightRatio,
-  } = STORY_GEOMETRY;
+  const { padding, radius, message: messageSpec, maxHeightRatio } = STORY_GEOMETRY;
   const maxWidth = Math.max(1, Math.min(maxWidthOption, STORY_GEOMETRY.maxWidth));
-  const minWidth = Math.min(defaultMinWidth, maxWidth);
+  const minWidth = storyMinWidth({ maxWidth, titleMeasure });
 
   const unwrappedParts = normalizedParts.map((text) =>
     text
@@ -679,6 +680,7 @@ export function layoutStoryParts(
         left: padding,
         maxWidth: contentWidth,
         maxHeight: availableHeight,
+        align: "center",
       },
       fits,
     };

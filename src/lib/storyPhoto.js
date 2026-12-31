@@ -28,6 +28,7 @@ export const STORY_PHOTO_MAX_FILE_BYTES = 50 * 1024 * 1024;
 /**
  * Message-box layout bounds for photo exports. At the maximum box scale these
  * still fit inside 1080px width and the 1420px safe height (250px top/bottom clear).
+ * The shared title minimum width in storyLayout still applies inside these bounds.
  */
 export const STORY_PHOTO_BOX_LAYOUT_MAX_WIDTH = Math.floor(
   STORY_PHOTO_WIDTH / STORY_PHOTO_BOX_SCALE.max,

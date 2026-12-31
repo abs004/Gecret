@@ -34,17 +34,6 @@ function contrastRatio(a, b) {
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
-function compositeRgbaOverHex(rgba, backgroundHex) {
-  const match = /^rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)$/.exec(rgba);
-  assert.ok(match, `expected rgba colour, got ${rgba}`);
-  const [r, g, b, alpha] = match.slice(1).map(Number);
-  const [br, bg, bb] = parseHexColor(backgroundHex);
-  const channels = [r * alpha + br * (1 - alpha), g * alpha + bg * (1 - alpha), b * alpha + bb * (1 - alpha)];
-  return `#${channels
-    .map((channel) => Math.round(channel).toString(16).padStart(2, "0"))
-    .join("")}`;
-}
-
 test("story themes include dark default plus light, mint, violet, sunset and ocean", () => {
   assert.equal(STORY_THEMES.length, 6);
   assert.equal(DEFAULT_STORY_THEME_ID, "dark");
@@ -77,8 +66,7 @@ test("every story theme has a distinct readable header/message colour pair", () 
       `${theme.id} header and message colours must differ`,
     );
     assert.ok(theme.border.startsWith("#"), `${theme.id} border`);
-    assert.match(theme.logoRing, /^rgba\(/, `${theme.id} logo ring`);
-    assert.doesNotMatch(theme.logoRing, /,\s*0\s*\)$/, `${theme.id} logo ring must be visible`);
+    assert.equal(theme.logoRing, undefined, `${theme.id} has no story-card logo ring`);
 
     const allStops = [...theme.headerBackground, ...theme.background];
     for (const background of allStops) {
@@ -86,12 +74,6 @@ test("every story theme has a distinct readable header/message colour pair", () 
       assert.ok(
         textRatio >= 4.5,
         `${theme.id} text contrast ${textRatio.toFixed(2)} on ${background}`,
-      );
-      const ringComposite = compositeRgbaOverHex(theme.logoRing, background);
-      const logoRatio = contrastRatio(ringComposite, background);
-      assert.ok(
-        logoRatio >= 3,
-        `${theme.id} logo ring contrast ${logoRatio.toFixed(2)} on ${background}`,
       );
     }
     for (const background of theme.background) {
