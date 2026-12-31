@@ -11,6 +11,7 @@ export const STORY_SYSTEM_FONT_STACK =
   'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Malayalam", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 export const STORY_FONT_STACK = `"${STORY_LATIN_FONT_FAMILY}", "${STORY_MALAYALAM_FONT_FAMILY}", ${STORY_SYSTEM_FONT_STACK}`;
 export const STORY_FONT_WEIGHT = 400;
+export const STORY_HEADER_TITLE = "Send me anonymous messages";
 
 export const STORY_GEOMETRY = Object.freeze({
   maxWidth: 1080,
@@ -24,6 +25,17 @@ export const STORY_GEOMETRY = Object.freeze({
     size: 64,
     radius: 18,
     gap: 28,
+  }),
+  header: Object.freeze({
+    titleFontSize: 30,
+    titleLineHeightRatio: 1.3,
+    logoGap: 20,
+    dividerGapTop: 20,
+    dividerGapBottom: 28,
+    dividerThickness: 2,
+  }),
+  marker: Object.freeze({
+    fontSize: 24,
   }),
   message: Object.freeze({
     maxFontSize: 60,
@@ -188,9 +200,75 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function maxBoxHeightForWidth(width) {
-  const { maxHeight, maxHeightRatio } = STORY_GEOMETRY;
+function maxBoxHeightForWidth(width, maxHeight = STORY_GEOMETRY.maxHeight) {
+  const { maxHeightRatio } = STORY_GEOMETRY;
   return Math.min(maxHeight, Math.floor(width * maxHeightRatio));
+}
+
+/**
+ * Lay out the NGL-style header: the title is centred in the space beside the
+ * logo (so they never overlap) and wraps on narrow cards, then a thin divider
+ * sits below the row. `height` is the vertical space from the top padding down
+ * to where the message starts; `bottom` is that message-top coordinate.
+ */
+export function layoutStoryHeader({ width, measure }) {
+  if (!(width > 0) || !Number.isFinite(width)) {
+    throw new RangeError("Invalid story width.");
+  }
+  const { padding, logo: logoSpec, header: headerSpec } = STORY_GEOMETRY;
+  const contentWidth = width - padding * 2;
+  // Keep the title truly centred on the card while reserving a mirror of the
+  // logo+gap strip on both sides, so no title line can ever run into the logo.
+  const titleMaxWidth = Math.max(
+    1,
+    contentWidth - (logoSpec.size + headerSpec.logoGap) * 2,
+  );
+  const fontSize = headerSpec.titleFontSize;
+  const lineHeight = Math.max(1, Math.round(fontSize * headerSpec.titleLineHeightRatio));
+  const wrapped = wrapText(STORY_HEADER_TITLE, {
+    maxWidth: titleMaxWidth,
+    fontSize,
+    measure,
+  });
+  const lines = wrapped.length > 0 ? wrapped : [{ text: "", width: 0 }];
+  const titleHeight = lines.length * lineHeight;
+  const rowHeight = Math.max(logoSpec.size, titleHeight);
+  const titleTop = padding + (rowHeight - titleHeight) / 2;
+  const centerX = width / 2;
+  const titleLeft = centerX - titleMaxWidth / 2;
+  const logo = {
+    x: width - padding - logoSpec.size,
+    y: padding + (rowHeight - logoSpec.size) / 2,
+    size: logoSpec.size,
+    radius: logoSpec.radius,
+  };
+  const dividerY = padding + rowHeight + headerSpec.dividerGapTop;
+  const divider = {
+    x1: padding,
+    x2: width - padding,
+    y: dividerY,
+    thickness: headerSpec.dividerThickness,
+  };
+  const bottom = dividerY + headerSpec.dividerThickness + headerSpec.dividerGapBottom;
+
+  return {
+    title: {
+      text: STORY_HEADER_TITLE,
+      lines,
+      fontSize,
+      lineHeight,
+      height: titleHeight,
+      top: titleTop,
+      left: titleLeft,
+      maxWidth: titleMaxWidth,
+      centerX,
+    },
+    logo,
+    divider,
+    rowHeight,
+    height: bottom - padding,
+    bottom,
+  };
 }
 
 /**
@@ -198,17 +276,23 @@ function maxBoxHeightForWidth(width) {
  * its width/height are the box dimensions, and only pixels inside the rounded corners
  * are opaque. Short messages get a narrower box; tall content widens up to maxWidth
  * before the font auto-shrinks so the height never exceeds a 9:16 portrait ratio.
+ * Every card has the title/logo/divider header at the top.
  */
-export function layoutStoryCard({ message, measure }) {
+export function layoutStoryCard({
+  message,
+  measure,
+  maxWidth: maxWidthOption = STORY_GEOMETRY.maxWidth,
+  maxHeight: maxHeightOption = STORY_GEOMETRY.maxHeight,
+}) {
   const {
     padding,
     radius,
-    logo: logoSpec,
     message: messageSpec,
-    minWidth,
-    maxWidth,
+    minWidth: defaultMinWidth,
     maxHeightRatio,
   } = STORY_GEOMETRY;
+  const maxWidth = Math.max(1, Math.min(maxWidthOption, STORY_GEOMETRY.maxWidth));
+  const minWidth = Math.min(defaultMinWidth, maxWidth);
 
   const normalized = normalizeText(message);
   // Measure each hard line without wrapping to find a natural content width.
@@ -221,20 +305,38 @@ export function layoutStoryCard({ message, measure }) {
   let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
 
   // If a multi-line message would be taller than its narrow box allows, widen the box
-  // (up to maxWidth) before shrinking the font.
+  // (up to maxWidth) before shrinking the font. The header height depends on how
+  // many lines the title wraps to, so recompute it as the width changes.
   const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
-  const heightAtMaxFont = hasText
-    ? padding * 2 + logoSpec.size + logoSpec.gap + unwrapped.length * maxLineHeight
-    : padding * 2 + logoSpec.size;
-  if (width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width)) {
-    width = Math.min(maxWidth, Math.max(width, Math.ceil(heightAtMaxFont / maxHeightRatio)));
+  const heightAtMaxFontForWidth = (candidateWidth) => {
+    const candidateHeader = layoutStoryHeader({ width: candidateWidth, measure });
+    return {
+      header: candidateHeader,
+      height:
+        padding * 2 +
+        candidateHeader.height +
+        (hasText ? unwrapped.length * maxLineHeight : 0),
+    };
+  };
+  let header = layoutStoryHeader({ width, measure });
+  let heightAtMaxFont = heightAtMaxFontForWidth(width).height;
+  for (
+    let attempt = 0;
+    attempt < 6 && width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width, maxHeightOption);
+    attempt += 1
+  ) {
+    const nextWidth = Math.min(maxWidth, Math.max(width + 1, Math.ceil(heightAtMaxFont / maxHeightRatio)));
+    if (nextWidth <= width) break;
+    width = nextWidth;
+    const next = heightAtMaxFontForWidth(width);
+    header = next.header;
+    heightAtMaxFont = next.height;
   }
 
-  const maxHeight = maxBoxHeightForWidth(width);
+  const maxHeight = maxBoxHeightForWidth(width, maxHeightOption);
   const contentWidth = width - padding * 2;
-  const textGap = hasText ? logoSpec.gap : 0;
-  const textTop = padding + logoSpec.size + textGap;
-  const availableTextHeight = maxHeight - textTop - padding;
+  const textTop = header.bottom;
+  const availableTextHeight = Math.max(0, maxHeight - textTop - padding);
 
   let fittedMessage = layoutFittedText(normalized, {
     maxWidth: contentWidth,
@@ -268,12 +370,8 @@ export function layoutStoryCard({ message, measure }) {
     radius,
     contentWidth,
     maxHeight,
-    logo: {
-      x: width - padding - logoSpec.size,
-      y: padding,
-      size: logoSpec.size,
-      radius: logoSpec.radius,
-    },
+    header,
+    marker: null,
     message: {
       ...fittedMessage,
       top: textTop,
@@ -440,22 +538,31 @@ export function splitStoryMessage(message, { maxPartChars = STORY_SPLIT.maxPartC
 }
 
 /**
- * Lay out split story parts with one shared width and font size. Each part keeps
- * the single-card box style and logo; multi-part stories get a small page marker.
+ * Lay out split story parts with one shared width and font size. Only part 1
+ * carries the title/logo/divider header; later parts show just the message and
+ * the page marker, with no reserved header space. Multi-part stories get a small
+ * page marker at the bottom-left inside the padding.
  */
-export function layoutStoryParts(parts, { measure }) {
+export function layoutStoryParts(
+  parts,
+  {
+    measure,
+    maxWidth: maxWidthOption = STORY_GEOMETRY.maxWidth,
+    maxHeight: maxHeightOption = STORY_GEOMETRY.maxHeight,
+  },
+) {
   const normalizedParts = parts.map(normalizeText);
   if (normalizedParts.length === 0) return [];
 
   const {
     padding,
     radius,
-    logo: logoSpec,
     message: messageSpec,
-    minWidth,
-    maxWidth,
+    minWidth: defaultMinWidth,
     maxHeightRatio,
   } = STORY_GEOMETRY;
+  const maxWidth = Math.max(1, Math.min(maxWidthOption, STORY_GEOMETRY.maxWidth));
+  const minWidth = Math.min(defaultMinWidth, maxWidth);
 
   const unwrappedParts = normalizedParts.map((text) =>
     text
@@ -467,49 +574,82 @@ export function layoutStoryParts(parts, { measure }) {
       lines.reduce((lineMax, line) => Math.max(lineMax, line.width), maxWidthSoFar),
     0,
   );
-  const maxLineCount = unwrappedParts.reduce(
-    (maxSoFar, lines) => Math.max(maxSoFar, lines.length),
-    0,
-  );
-  const hasAnyText = maxLineCount > 0;
 
   let width = Math.round(clamp(Math.ceil(naturalLineWidth + padding * 2), minWidth, maxWidth));
   const maxLineHeight = Math.round(messageSpec.maxFontSize * messageSpec.lineHeightRatio);
-  const heightAtMaxFont = hasAnyText
-    ? padding * 2 + logoSpec.size + logoSpec.gap + maxLineCount * maxLineHeight
-    : padding * 2 + logoSpec.size;
-  if (width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width)) {
-    width = Math.min(maxWidth, Math.max(width, Math.ceil(heightAtMaxFont / maxHeightRatio)));
+  const heightAtMaxFontForWidth = (candidateWidth) => {
+    const candidateHeader = layoutStoryHeader({ width: candidateWidth, measure });
+    const firstLineCount = unwrappedParts[0]?.length ?? 0;
+    const laterLineCount = unwrappedParts
+      .slice(1)
+      .reduce((maxSoFar, lines) => Math.max(maxSoFar, lines.length), 0);
+    return {
+      header: candidateHeader,
+      height: Math.max(
+        padding * 2 + candidateHeader.height + firstLineCount * maxLineHeight,
+        padding * 2 + laterLineCount * maxLineHeight,
+      ),
+    };
+  };
+  let header = layoutStoryHeader({ width, measure });
+  let heightAtMaxFont = heightAtMaxFontForWidth(width).height;
+  for (
+    let attempt = 0;
+    attempt < 6 && width < maxWidth && heightAtMaxFont > maxBoxHeightForWidth(width, maxHeightOption);
+    attempt += 1
+  ) {
+    const nextWidth = Math.min(maxWidth, Math.max(width + 1, Math.ceil(heightAtMaxFont / maxHeightRatio)));
+    if (nextWidth <= width) break;
+    width = nextWidth;
+    const next = heightAtMaxFontForWidth(width);
+    header = next.header;
+    heightAtMaxFont = next.height;
   }
 
-  const maxHeight = maxBoxHeightForWidth(width);
+  const maxHeight = maxBoxHeightForWidth(width, maxHeightOption);
   const contentWidth = width - padding * 2;
-  const textGap = hasAnyText ? logoSpec.gap : 0;
-  const textTop = padding + logoSpec.size + textGap;
-  const availableTextHeight = maxHeight - textTop - padding;
+  const firstTextTop = header.bottom;
+  const firstAvailableHeight = Math.max(0, maxHeight - firstTextTop - padding);
+  const laterTextTop = padding;
+  const laterAvailableHeight = Math.max(0, maxHeight - laterTextTop - padding);
 
   // Pick one font size that fits every part, so all cards share typography.
+  // Part 1 has less room because of the header; later parts have the full box.
   let chosen = null;
   for (let fontSize = messageSpec.maxFontSize; fontSize >= 10; fontSize -= 1) {
     const lineHeight = Math.round(fontSize * messageSpec.lineHeightRatio);
     const wrappedParts = normalizedParts.map((text) =>
       text ? wrapText(text, { maxWidth: contentWidth, fontSize, measure }) : [],
     );
-    const tallest = wrappedParts.reduce(
-      (maxSoFar, lines) => Math.max(maxSoFar, lines.length),
-      0,
-    );
-    const height = tallest * lineHeight;
-    chosen = { fontSize, lineHeight, wrappedParts, height };
-    if (height <= availableTextHeight + EPSILON) break;
+    const firstHeight = (wrappedParts[0]?.length ?? 0) * lineHeight;
+    const laterTallest = wrappedParts
+      .slice(1)
+      .reduce((maxSoFar, lines) => Math.max(maxSoFar, lines.length), 0);
+    chosen = {
+      fontSize,
+      lineHeight,
+      wrappedParts,
+      firstHeight,
+      laterHeight: laterTallest * lineHeight,
+    };
+    if (
+      chosen.firstHeight <= firstAvailableHeight + EPSILON &&
+      chosen.laterHeight <= laterAvailableHeight + EPSILON
+    ) {
+      break;
+    }
   }
 
   const pageCount = normalizedParts.length;
   return normalizedParts.map((_, index) => {
+    const isFirst = index === 0;
+    const partHeader = isFirst ? header : null;
     const lines = chosen.wrappedParts[index];
     const messageHeight = lines.length * chosen.lineHeight;
+    const textTop = isFirst ? firstTextTop : laterTextTop;
+    const availableHeight = isFirst ? firstAvailableHeight : laterAvailableHeight;
     const height = Math.ceil(textTop + messageHeight + padding);
-    const fits = messageHeight <= availableTextHeight + EPSILON;
+    const fits = messageHeight <= availableHeight + EPSILON;
     return {
       width,
       height,
@@ -517,19 +657,14 @@ export function layoutStoryParts(parts, { measure }) {
       radius,
       contentWidth,
       maxHeight,
-      logo: {
-        x: width - padding - logoSpec.size,
-        y: padding,
-        size: logoSpec.size,
-        radius: logoSpec.radius,
-      },
+      header: partHeader,
       marker:
         pageCount > 1
           ? {
               text: `${index + 1}/${pageCount}`,
               x: padding,
-              y: padding + logoSpec.size / 2,
-              fontSize: 24,
+              y: height - padding / 2,
+              fontSize: STORY_GEOMETRY.marker.fontSize,
             }
           : null,
       message: {
@@ -541,7 +676,7 @@ export function layoutStoryParts(parts, { measure }) {
         top: textTop,
         left: padding,
         maxWidth: contentWidth,
-        maxHeight: availableTextHeight,
+        maxHeight: availableHeight,
       },
       fits,
     };

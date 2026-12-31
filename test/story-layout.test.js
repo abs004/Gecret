@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   STORY_FONT_STACK,
   STORY_FONT_WEIGHT,
   STORY_GEOMETRY,
+  STORY_HEADER_TITLE,
   STORY_LATIN_FONT_FAMILY,
   STORY_MALAYALAM_FONT_FAMILY,
   STORY_SPLIT,
@@ -12,6 +16,7 @@ import {
   isLongStoryMessage,
   layoutFittedText,
   layoutStoryCard,
+  layoutStoryHeader,
   layoutStoryParts,
   segmentGraphemes,
   splitStoryMessage,
@@ -28,13 +33,15 @@ function nonWhitespace(text) {
     .join("");
 }
 
+const WIDE_HEADER = layoutStoryHeader({
+  width: STORY_GEOMETRY.maxWidth,
+  measure: makeMeasure(0.6),
+});
+
 const FITTED_OPTIONS = {
   maxWidth: STORY_GEOMETRY.maxWidth - STORY_GEOMETRY.padding * 2,
   maxHeight:
-    STORY_GEOMETRY.maxHeight -
-    STORY_GEOMETRY.padding * 2 -
-    STORY_GEOMETRY.logo.size -
-    STORY_GEOMETRY.logo.gap,
+    STORY_GEOMETRY.maxHeight - STORY_GEOMETRY.padding * 2 - WIDE_HEADER.height,
   maxFontSize: STORY_GEOMETRY.message.maxFontSize,
   minFontSize: STORY_GEOMETRY.message.minFontSize,
   lineHeightRatio: STORY_GEOMETRY.message.lineHeightRatio,
@@ -132,31 +139,108 @@ test("layoutFittedText picks the largest fitting size and keeps all text", () =>
   );
 });
 
-test("short messages use a compact narrower box with the logo at the top right", () => {
-  const story = layoutStoryCard({ message: "Hi!", measure: makeMeasure() });
+test("short messages use a compact narrower box with the NGL-style header", () => {
+  const measure = makeMeasure();
+  const story = layoutStoryCard({ message: "Hi!", measure });
 
   assert.equal(story.width, STORY_GEOMETRY.minWidth);
   assert.equal(story.message.fontSize, STORY_GEOMETRY.message.maxFontSize);
   assert.equal(story.message.lines.length, 1);
-  assert.equal(
-    story.height,
-    STORY_GEOMETRY.padding * 2 +
-      STORY_GEOMETRY.logo.size +
-      STORY_GEOMETRY.logo.gap +
-      story.message.lineHeight,
+  assert.equal(story.marker, null);
+  assert.ok(story.header, "single cards include the title/logo/divider header");
+
+  const { header } = story;
+  assert.equal(header.title.text, STORY_HEADER_TITLE);
+  assert.equal(header.title.fontSize, STORY_GEOMETRY.header.titleFontSize);
+  assert.ok(header.title.lines.length > 1, "title wraps on a narrow card");
+  assert.ok(
+    header.title.lines.every((line) => line.width <= header.title.maxWidth + 0.01),
   );
-  assert.ok(story.height < 400);
+  assert.equal(
+    header.title.maxWidth,
+    story.width -
+      STORY_GEOMETRY.padding * 2 -
+      (STORY_GEOMETRY.logo.size + STORY_GEOMETRY.header.logoGap) * 2,
+  );
+  // Title is centred on the card and its reserved region clears the right logo.
+  assert.equal(header.title.centerX, story.width / 2);
+  assert.equal(header.title.left, story.width / 2 - header.title.maxWidth / 2);
+  assert.equal(
+    header.logo.x,
+    story.width - STORY_GEOMETRY.padding - STORY_GEOMETRY.logo.size,
+  );
+  assert.equal(header.logo.size, STORY_GEOMETRY.logo.size);
+  assert.ok(
+    header.title.left + header.title.maxWidth <=
+      header.logo.x - STORY_GEOMETRY.header.logoGap + 0.01,
+  );
+  assert.ok(header.title.top >= STORY_GEOMETRY.padding);
+  assert.ok(header.logo.y >= STORY_GEOMETRY.padding);
+  assert.ok(header.title.top + header.title.height <= header.divider.y);
+  assert.ok(header.logo.y + header.logo.size <= header.divider.y);
+  assert.equal(header.divider.x1, STORY_GEOMETRY.padding);
+  assert.equal(header.divider.x2, story.width - STORY_GEOMETRY.padding);
+  assert.equal(header.divider.thickness, STORY_GEOMETRY.header.dividerThickness);
 
-  assert.equal(story.logo.size, STORY_GEOMETRY.logo.size);
-  assert.equal(story.logo.x, story.width - STORY_GEOMETRY.padding - STORY_GEOMETRY.logo.size);
-  assert.equal(story.logo.y, STORY_GEOMETRY.padding);
-  assert.ok(story.logo.x >= STORY_GEOMETRY.padding);
-
-  // The logo row sits above the message, so the text never overlaps the logo.
-  assert.ok(story.message.top >= story.logo.y + story.logo.size + STORY_GEOMETRY.logo.gap);
+  // The divider sits between the header and the message with breathing room.
+  assert.equal(story.message.top, header.bottom);
+  assert.equal(
+    story.message.top,
+    header.divider.y +
+      header.divider.thickness +
+      STORY_GEOMETRY.header.dividerGapBottom,
+  );
   assert.equal(story.message.left, STORY_GEOMETRY.padding);
   assert.equal(story.message.maxWidth, story.width - STORY_GEOMETRY.padding * 2);
+  assert.equal(
+    story.height,
+    STORY_GEOMETRY.padding * 2 + header.height + story.message.height,
+  );
   assert.equal(story.message.top + story.message.height + STORY_GEOMETRY.padding, story.height);
+  assert.ok(story.height < 400);
+});
+
+test("header title is centred beside the logo, stays one line when wide and wraps when narrow", () => {
+  const measure = makeMeasure(0.6);
+
+  for (const width of [STORY_GEOMETRY.minWidth, STORY_GEOMETRY.maxWidth]) {
+    const header = layoutStoryHeader({ width, measure });
+    const combined = header.title.lines.map((line) => line.text).join(" ");
+    assert.equal(combined.replace(/\s+/g, " "), STORY_HEADER_TITLE);
+    assert.ok(
+      header.title.lines.every((line) => line.width <= header.title.maxWidth + 0.01),
+    );
+    assert.equal(header.title.centerX, width / 2);
+    assert.equal(header.title.left, width / 2 - header.title.maxWidth / 2);
+    assert.equal(
+      header.logo.x,
+      width - STORY_GEOMETRY.padding - STORY_GEOMETRY.logo.size,
+    );
+    assert.ok(
+      header.title.left + header.title.maxWidth <=
+        header.logo.x - STORY_GEOMETRY.header.logoGap + 0.01,
+    );
+    // Both title block and logo are vertically centred in the same row.
+    assert.ok(
+      Math.abs(
+        header.title.top + header.title.height / 2 - (STORY_GEOMETRY.padding + header.rowHeight / 2),
+      ) < 0.01,
+    );
+    assert.ok(
+      Math.abs(
+        header.logo.y + header.logo.size / 2 - (STORY_GEOMETRY.padding + header.rowHeight / 2),
+      ) < 0.01,
+    );
+    assert.ok(header.title.top + header.title.height <= header.divider.y);
+    assert.ok(header.logo.y + header.logo.size <= header.divider.y);
+  }
+
+  const narrow = layoutStoryHeader({ width: STORY_GEOMETRY.minWidth, measure });
+  const wide = layoutStoryHeader({ width: STORY_GEOMETRY.maxWidth, measure });
+  assert.ok(narrow.title.lines.length > 1, "narrow cards wrap the title");
+  assert.equal(wide.title.lines.length, 1, "wide cards keep the title on one line");
+  assert.ok(narrow.rowHeight > wide.rowHeight);
+  assert.throws(() => layoutStoryHeader({ width: 0, measure }));
 });
 
 test("longer messages widen the box while height follows the text", () => {
@@ -207,7 +291,19 @@ test("a 1000-character message fits inside a 9:16 box for every script and emoji
     assert.ok(story.height <= STORY_GEOMETRY.maxHeight, `max height ${name}`);
     assert.ok(story.message.fontSize >= STORY_GEOMETRY.message.minFontSize, `readable ${name}`);
     assert.ok(story.message.height <= story.message.maxHeight + 0.01, `text height ${name}`);
-    assert.ok(story.message.top >= story.logo.y + story.logo.size + STORY_GEOMETRY.logo.gap);
+    assert.ok(story.header, `header ${name}`);
+    assert.equal(story.message.top, story.header.bottom, `below header ${name}`);
+    assert.ok(
+      story.header.bottom >=
+        story.header.divider.y +
+          story.header.divider.thickness +
+          STORY_GEOMETRY.header.dividerGapBottom,
+      `divider spacing ${name}`,
+    );
+    assert.ok(
+      story.header.title.top + story.header.title.height <= story.header.divider.y,
+      `title clears divider ${name}`,
+    );
     assert.equal(
       story.message.top + story.message.height + STORY_GEOMETRY.padding,
       story.height,
@@ -322,7 +418,7 @@ test("splitStoryMessage preserves all non-whitespace text and limits every part"
   }
 });
 
-test("layoutStoryParts shares width/font and adds numbered markers across all parts", () => {
+test("split parts: only part 1 has the header; later parts use full height", () => {
   const measure = makeMeasure(0.62);
   const parts = splitStoryMessage(LONG_SAMPLES.english, { maxPartChars: 120 });
   const layouts = layoutStoryParts(parts, { measure });
@@ -335,10 +431,12 @@ test("layoutStoryParts shares width/font and adds numbered markers across all pa
     const layout = layouts[index];
     assert.equal(layout.width, sharedWidth);
     assert.equal(layout.message.fontSize, sharedFontSize);
-    assert.equal(layout.logo.size, STORY_GEOMETRY.logo.size);
     assert.equal(layout.marker.text, `${index + 1}/${layouts.length}`);
     assert.equal(layout.marker.x, STORY_GEOMETRY.padding);
-    assert.ok(layout.marker.x < layout.logo.x);
+    assert.equal(layout.marker.fontSize, STORY_GEOMETRY.marker.fontSize);
+    assert.equal(layout.marker.y, layout.height - STORY_GEOMETRY.padding / 2);
+    assert.ok(layout.marker.y > layout.message.top + layout.message.height);
+    assert.ok(layout.marker.y + layout.marker.fontSize / 2 <= layout.height);
     assert.equal(layout.fits, true);
     assert.ok(layout.height <= STORY_GEOMETRY.maxHeight);
     assert.ok(layout.height <= Math.floor(layout.width * STORY_GEOMETRY.maxHeightRatio));
@@ -349,19 +447,52 @@ test("layoutStoryParts shares width/font and adds numbered markers across all pa
       nonWhitespace(parts[index]),
       `part ${index + 1} preserved`,
     );
+
+    if (index === 0) {
+      assert.ok(layout.header, "part 1 carries the header");
+      assert.equal(layout.header.title.text, STORY_HEADER_TITLE);
+      assert.equal(layout.header.logo.size, STORY_GEOMETRY.logo.size);
+      assert.equal(layout.message.top, layout.header.bottom);
+      assert.ok(layout.message.top > STORY_GEOMETRY.padding);
+      assert.ok(
+        layout.header.title.left + layout.header.title.maxWidth <=
+          layout.header.logo.x - STORY_GEOMETRY.header.logoGap + 0.01,
+      );
+    } else {
+      assert.equal(layout.header, null, "later parts have no title/logo/divider");
+      assert.equal(
+        layout.message.top,
+        STORY_GEOMETRY.padding,
+        "later parts reserve no empty header space",
+      );
+      assert.equal(
+        layout.height,
+        STORY_GEOMETRY.padding * 2 + layout.message.height,
+      );
+    }
   }
 });
 
-test("layoutStoryParts fits every split script sample and omits markers for one part", () => {
+test("layoutStoryParts fits every split script sample with header accounting", () => {
   const measure = makeMeasure(0.62);
   for (const [name, sample] of Object.entries(LONG_SAMPLES)) {
     const parts = splitStoryMessage(sample, { maxPartChars: 120 });
     const layouts = layoutStoryParts(parts, { measure });
     assert.equal(layouts.length, parts.length, `parts ${name}`);
+    assert.ok(layouts[0].header, `first header ${name}`);
     for (const [index, layout] of layouts.entries()) {
       assert.equal(layout.fits, true, `fits ${name} ${index}`);
       assert.equal(layout.marker.text, `${index + 1}/${layouts.length}`);
+      assert.equal(index === 0, Boolean(layout.header));
       assert.ok(layout.height <= STORY_GEOMETRY.maxHeight, `height ${name} ${index}`);
+      assert.ok(
+        layout.height <= Math.floor(layout.width * STORY_GEOMETRY.maxHeightRatio),
+        `9:16 limit ${name} ${index}`,
+      );
+      assert.ok(
+        layout.message.top + layout.message.height + STORY_GEOMETRY.padding <= layout.height,
+        `no clipped text ${name} ${index}`,
+      );
       assert.equal(
         nonWhitespace(layout.message.lines.map((line) => line.text).join("")),
         nonWhitespace(parts[index]),
@@ -373,4 +504,20 @@ test("layoutStoryParts fits every split script sample and omits markers for one 
   const single = layoutStoryParts(["Hi!"], { measure });
   assert.equal(single.length, 1);
   assert.equal(single[0].marker, null);
+  assert.ok(single[0].header);
+});
+
+test("canvas header uses the shared story fonts, theme colours and first-part-only guard", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const canvasSource = readFileSync(path.join(root, "src/lib/storyCanvas.js"), "utf8");
+  const layoutSource = readFileSync(path.join(root, "src/lib/storyLayout.js"), "utf8");
+
+  assert.match(layoutSource, /STORY_HEADER_TITLE = "Send me anonymous messages"/);
+  assert.match(canvasSource, /function drawStoryHeader\(/);
+  assert.match(canvasSource, /if \(!header\) return;/);
+  assert.match(canvasSource, /ctx\.fillStyle = theme\.text;/);
+  assert.match(canvasSource, /ctx\.fillStyle = theme\.border;/);
+  assert.match(canvasSource, /ctx\.textAlign = "center";/);
+  assert.match(canvasSource, /\$\{STORY_FONT_WEIGHT\} \$\{title\.fontSize\}px \$\{fontStack\}/);
+  assert.match(canvasSource, /drawStoryHeader\(ctx, story\.header, logo, theme, fontStack\)/);
 });

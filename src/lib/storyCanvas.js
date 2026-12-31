@@ -2,7 +2,7 @@
  * Draw the story message box to a transparent PNG entirely in the browser.
  *
  * No message content leaves the page. The only network request is the same-origin
- * Gecret logo asset. Fonts are system fonts only (no web fonts).
+ * Gecret logo asset and the self-hosted story fonts.
  */
 import { loadStoryFonts } from "./storyFonts.js";
 import {
@@ -12,6 +12,15 @@ import {
   layoutStoryParts,
   splitStoryMessage,
 } from "./storyLayout.js";
+import {
+  STORY_PHOTO_BOX_LAYOUT_MAX_HEIGHT,
+  STORY_PHOTO_BOX_LAYOUT_MAX_WIDTH,
+  STORY_PHOTO_DIM,
+  STORY_PHOTO_HEIGHT,
+  STORY_PHOTO_WIDTH,
+  getCoverPlacement,
+  getPhotoBoxPlacement,
+} from "./storyPhoto.js";
 import { DEFAULT_STORY_THEME_ID, getStoryTheme } from "./storyThemes.js";
 
 const LOGO_SRC = "/assets/gecret-logo-256.webp";
@@ -60,7 +69,7 @@ function drawLogo(ctx, logo, box, theme, fontStack) {
   }
   ctx.restore();
 
-  // A small ring keeps the centred logo distinct on every background.
+  // A small ring keeps the logo distinct on every background.
   ctx.save();
   ctx.strokeStyle = theme.logoRing;
   ctx.lineWidth = 3;
@@ -84,6 +93,31 @@ function drawMarker(ctx, marker, theme, fontStack) {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(marker.text, marker.x, marker.y);
+  ctx.restore();
+}
+
+function drawStoryHeader(ctx, header, logo, theme, fontStack) {
+  if (!header) return;
+  const { title, divider } = header;
+
+  ctx.save();
+  ctx.fillStyle = theme.text;
+  ctx.font = `${STORY_FONT_WEIGHT} ${title.fontSize}px ${fontStack}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "alphabetic";
+  let y = title.top;
+  for (const line of title.lines) {
+    const baseline = y + title.lineHeight / 2 + title.fontSize * 0.33;
+    ctx.fillText(line.text, title.centerX, baseline);
+    y += title.lineHeight;
+  }
+  ctx.restore();
+
+  drawLogo(ctx, logo, header.logo, theme, fontStack);
+
+  ctx.save();
+  ctx.fillStyle = theme.border;
+  ctx.fillRect(divider.x1, divider.y, divider.x2 - divider.x1, divider.thickness);
   ctx.restore();
 }
 
@@ -111,7 +145,7 @@ function drawMessageBox(ctx, story, logo, theme, fontStack) {
   ctx.stroke();
   ctx.restore();
 
-  drawLogo(ctx, logo, story.logo, theme, fontStack);
+  drawStoryHeader(ctx, story.header, logo, theme, fontStack);
   drawMarker(ctx, story.marker, theme, fontStack);
 
   if (message.lines.length > 0) {
@@ -146,16 +180,7 @@ function canvasToBlob(canvas) {
   });
 }
 
-/**
- * Render one normal message card, or all split parts when split is requested.
- * Returns an array of transparent PNG Blobs. Kept free of network uploads: the
- * message is only passed to local canvas text drawing.
- */
-export async function createStoryBlobs({
-  message,
-  split = false,
-  themeId = DEFAULT_STORY_THEME_ID,
-}) {
+async function prepareStory({ message, split, themeId, bounds = null }) {
   if (typeof document === "undefined") {
     throw new Error("Story cards can only be rendered in a browser.");
   }
@@ -176,16 +201,165 @@ export async function createStoryBlobs({
 
   const fontStack = fontResult.fontStack || STORY_SYSTEM_FONT_STACK;
   const measure = createCanvasMeasure(measureCtx, fontStack);
+  const boundsOptions = bounds
+    ? { maxWidth: bounds.maxWidth, maxHeight: bounds.maxHeight }
+    : {};
   let stories;
   if (split) {
     const parts = splitStoryMessage(message);
     stories =
       parts.length > 1
-        ? layoutStoryParts(parts, { measure })
-        : [layoutStoryCard({ message, measure })];
+        ? layoutStoryParts(parts, { measure, ...boundsOptions })
+        : [layoutStoryCard({ message, measure, ...boundsOptions })];
   } else {
-    stories = [layoutStoryCard({ message, measure })];
+    stories = [layoutStoryCard({ message, measure, ...boundsOptions })];
   }
+
+  return { theme, fontStack, logo, stories };
+}
+
+/**
+ * Draw a pre-rendered transparent message-box layer over a cover-cropped photo,
+ * dimming the photo slightly for readability. Coordinates are export pixels
+ * (1080x1920); pass `scale` to draw a smaller preview canvas.
+ */
+export function drawPhotoComposition(
+  ctx,
+  {
+    layer,
+    photo,
+    transform = {},
+    boxScale = 1,
+    dim = STORY_PHOTO_DIM.default,
+    scale = 1,
+  },
+) {
+  if (!ctx || !layer?.canvas || !photo?.source) {
+    throw new Error("Missing photo composition input.");
+  }
+  const placement = getCoverPlacement({
+    photoWidth: photo.width,
+    photoHeight: photo.height,
+    zoom: transform.zoom,
+    offsetX: transform.offsetX,
+    offsetY: transform.offsetY,
+  });
+  const box = getPhotoBoxPlacement(layer.width, layer.height, boxScale);
+  const dark = clampDim(dim);
+
+  ctx.save();
+  ctx.scale(scale, scale);
+  ctx.imageSmoothingEnabled = true;
+  if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(0, 0, STORY_PHOTO_WIDTH, STORY_PHOTO_HEIGHT);
+  ctx.drawImage(
+    photo.source,
+    placement.drawX,
+    placement.drawY,
+    placement.drawWidth,
+    placement.drawHeight,
+  );
+  if (dark > 0) {
+    ctx.fillStyle = `rgba(0, 0, 0, ${dark})`;
+    ctx.fillRect(0, 0, STORY_PHOTO_WIDTH, STORY_PHOTO_HEIGHT);
+  }
+  ctx.drawImage(layer.canvas, box.x, box.y, box.width, box.height);
+  ctx.restore();
+}
+
+function clampDim(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return STORY_PHOTO_DIM.default;
+  return Math.min(STORY_PHOTO_DIM.max, Math.max(STORY_PHOTO_DIM.min, number));
+}
+
+/**
+ * Prepare transparent message-box canvases sized for the taller photo safe area.
+ * The returned canvases can be drawn repeatedly on a live preview while dragging,
+ * then exported by createStoryPhotoBlobs.
+ */
+export async function createStoryPhotoLayers({
+  message,
+  split = false,
+  themeId = DEFAULT_STORY_THEME_ID,
+}) {
+  const prepared = await prepareStory({
+    message,
+    split,
+    themeId,
+    bounds: {
+      maxWidth: STORY_PHOTO_BOX_LAYOUT_MAX_WIDTH,
+      maxHeight: STORY_PHOTO_BOX_LAYOUT_MAX_HEIGHT,
+    },
+  });
+
+  const layers = [];
+  for (const story of prepared.stories) {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable.");
+    canvas.width = story.width;
+    canvas.height = story.height;
+    drawMessageBox(ctx, story, prepared.logo, prepared.theme, prepared.fontStack);
+    layers.push({ canvas, width: story.width, height: story.height });
+  }
+  return layers;
+}
+
+/** Export each prepared message-box layer as a 1080x1920 PNG with its photo. */
+export async function createStoryPhotoBlobs({
+  layers,
+  photo,
+  transform = {},
+  boxScale = 1,
+  dim = STORY_PHOTO_DIM.default,
+  shouldCancel = null,
+}) {
+  if (typeof document === "undefined") {
+    throw new Error("Story cards can only be rendered in a browser.");
+  }
+  if (!Array.isArray(layers) || layers.length === 0) {
+    throw new Error("Missing story layers.");
+  }
+  const isCancelled = typeof shouldCancel === "function" ? shouldCancel : () => false;
+  const blobs = [];
+  for (const layer of layers) {
+    if (isCancelled()) return [];
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable.");
+    canvas.width = STORY_PHOTO_WIDTH;
+    canvas.height = STORY_PHOTO_HEIGHT;
+    drawPhotoComposition(ctx, { layer, photo, transform, boxScale, dim, scale: 1 });
+    const blob = await canvasToBlob(canvas);
+    if (isCancelled()) return [];
+    blobs.push(blob);
+  }
+  return blobs;
+}
+
+/**
+ * Render one normal message card, or all split parts when split is requested.
+ * Without a photo this returns transparent PNG blobs of just the message box;
+ * with a photo it returns 1080x1920 PNGs composed locally from the provided bitmap.
+ * Kept free of network uploads: the message and photo are only drawn locally.
+ */
+export async function createStoryBlobs({
+  message,
+  split = false,
+  themeId = DEFAULT_STORY_THEME_ID,
+  photo = null,
+  transform = {},
+  boxScale = 1,
+  dim = STORY_PHOTO_DIM.default,
+}) {
+  if (photo) {
+    const layers = await createStoryPhotoLayers({ message, split, themeId });
+    return createStoryPhotoBlobs({ layers, photo, transform, boxScale, dim });
+  }
+
+  const { theme, fontStack, logo, stories } = await prepareStory({ message, split, themeId });
 
   const blobs = [];
   for (const story of stories) {

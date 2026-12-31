@@ -1374,99 +1374,130 @@ function Inbox({
             <h1 className="owner-name">{session.displayName}</h1>
             <p className="inbox-handle">@{session.handle}</p>
           </div>
-          <div className="inbox-menu">
-            <button
-              ref={menuButtonRef}
-              type="button"
-              className="inbox-menu-btn"
-              aria-label="Settings"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-controls="inbox-settings-menu"
-              onClick={() => setMenuOpen((open) => !open)}
-              onKeyDown={handleMenuButtonKeyDown}
-              disabled={menuDisabled}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                width="20"
-                height="20"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+          <div className="inbox-actions">
+            {resetPhase !== "created" && viewState === "ready" ? (
+              <button
+                type="button"
+                className="inbox-refresh"
+                onClick={refreshMessages}
+                disabled={refreshing}
+                aria-busy={refreshing || undefined}
+                aria-label="Refresh messages"
               >
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-              </svg>
-            </button>
-            {menuOpen ? (
-              <div
-                ref={menuRef}
-                id="inbox-settings-menu"
-                className="inbox-menu-dropdown"
-                role="menu"
-                aria-label="Settings"
-                onKeyDown={handleMenuKeyDown}
-              >
-                {installUi.showMenuInstall ? (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="inbox-menu-item"
-                      onClick={handleInstallMenuItem}
-                    >
-                      Install app
-                    </button>
-                    <div className="inbox-menu-sep" role="separator" />
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={pushSubscribed}
-                  className="inbox-menu-item inbox-menu-toggle"
-                  onClick={togglePushNotifications}
-                  disabled={pushBusy}
-                  aria-busy={pushBusy || undefined}
+                <svg
+                  className={`inbox-refresh-icon${refreshing ? " is-spinning" : ""}`}
+                  viewBox="0 0 24 24"
+                  width="22"
+                  height="22"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
                 >
-                  <span>Enable notifications</span>
-                  <span
-                    className={`toggle-switch${pushSubscribed ? " is-on" : ""}`}
-                    aria-hidden="true"
-                  >
-                    <span className="toggle-knob" />
-                  </span>
-                </button>
-                {pushMessage ? (
-                  <p className="inbox-menu-note" role="status">
-                    {pushMessage}
-                  </p>
-                ) : null}
-                <p className="inbox-menu-privacy">{PUSH_SUBSCRIPTION_NOTICE}</p>
-                <div className="inbox-menu-sep" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="inbox-menu-item"
-                  onClick={openLogoutConfirm}
-                >
-                  Log out
-                </button>
-                <div className="inbox-menu-sep" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="inbox-menu-item is-danger"
-                  onClick={startResetFromMenu}
-                >
-                  Reset my keys
-                </button>
-              </div>
+                  <path d="M20 11a8.1 8.1 0 0 0-15.5-2" />
+                  <path d="M4 4v5h5" />
+                  <path d="M4 13a8.1 8.1 0 0 0 15.5 2" />
+                  <path d="M20 20v-5h-5" />
+                </svg>
+              </button>
             ) : null}
+            <div className="inbox-menu">
+              <button
+                ref={menuButtonRef}
+                type="button"
+                className="inbox-menu-btn"
+                aria-label="Settings"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-controls="inbox-settings-menu"
+                onClick={() => setMenuOpen((open) => !open)}
+                onKeyDown={handleMenuButtonKeyDown}
+                disabled={menuDisabled}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+              </button>
+              {menuOpen ? (
+                <div
+                  ref={menuRef}
+                  id="inbox-settings-menu"
+                  className="inbox-menu-dropdown"
+                  role="menu"
+                  aria-label="Settings"
+                  onKeyDown={handleMenuKeyDown}
+                >
+                  {installUi.showMenuInstall ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="inbox-menu-item"
+                        onClick={handleInstallMenuItem}
+                      >
+                        Install app
+                      </button>
+                      <div className="inbox-menu-sep" role="separator" />
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={pushSubscribed}
+                    className="inbox-menu-item inbox-menu-toggle"
+                    onClick={togglePushNotifications}
+                    disabled={pushBusy}
+                    aria-busy={pushBusy || undefined}
+                  >
+                    <span>Enable notifications</span>
+                    <span
+                      className={`toggle-switch${pushSubscribed ? " is-on" : ""}`}
+                      aria-hidden="true"
+                    >
+                      <span className="toggle-knob" />
+                    </span>
+                  </button>
+                  {pushMessage ? (
+                    <p className="inbox-menu-note" role="status">
+                      {pushMessage}
+                    </p>
+                  ) : null}
+                  <p className="inbox-menu-privacy">{PUSH_SUBSCRIPTION_NOTICE}</p>
+                  <div className="inbox-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="inbox-menu-item"
+                    onClick={openLogoutConfirm}
+                  >
+                    Log out
+                  </button>
+                  <div className="inbox-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="inbox-menu-item is-danger"
+                    onClick={startResetFromMenu}
+                  >
+                    Reset my keys
+                  </button>
+                </div>
+              ) : null}
+            </div>
           </div>
         </header>
 
@@ -1733,35 +1764,6 @@ function Inbox({
 
         {resetPhase !== "created" && viewState === "ready" ? (
           <>
-            <div className="inbox-toolbar">
-              <button
-                type="button"
-                className="btn btn-secondary inbox-refresh"
-                onClick={refreshMessages}
-                disabled={refreshing}
-                aria-busy={refreshing || undefined}
-                aria-label="Refresh messages"
-              >
-                <svg
-                  className={`inbox-refresh-icon${refreshing ? " is-spinning" : ""}`}
-                  viewBox="0 0 24 24"
-                  width="22"
-                  height="22"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  focusable="false"
-                >
-                  <path d="M20 11a8.1 8.1 0 0 0-15.5-2" />
-                  <path d="M4 4v5h5" />
-                  <path d="M4 13a8.1 8.1 0 0 0 15.5 2" />
-                  <path d="M20 20v-5h-5" />
-                </svg>
-              </button>
-            </div>
             {empty ? (
               <div className="inbox-state">
                 <p className="inbox-empty-title">No messages yet</p>

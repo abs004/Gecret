@@ -7,7 +7,8 @@ step 2**: invite-only owner setup at `/setup`, recovery at `/recover`, and an in
 with in-browser decryption, key reset and deletion at `/inbox` — and the **story-card
 export** part of roadmap step 3: a transparent, variable-size message-box PNG
 "Share as story" export (with optional splitting into multiple images for long
-messages) rendered entirely on the owner's device — and the rest of roadmap step 3:
+messages, or an optional local background photo exported as 1080×1920) rendered
+entirely on the owner's device — and the rest of roadmap step 3:
 the **PWA** install/offline shell (the owner inbox can be installed to a home screen
 and has a small hand-written service worker for the app shell, fonts, icons and hashed
 assets with an offline fallback) and **web push alerts** (an optional settings toggle
@@ -215,8 +216,10 @@ On every new message, after the row is stored, the Worker sends a standard Web P
   never leave the device. The server only ever sees the ciphertext envelope.
 - **Story cards never leave the device to be made.** The inbox message is drawn to an
   off-screen `<canvas>` and exported locally as a transparent PNG (or a set of PNGs
-  when split). No message bytes are sent to the Worker or any other server; only the
-  same-origin Gecret logo image and self-hosted woff2 message fonts are loaded.
+  when split). An optional background photo is decoded, dragged/zoomed and composited
+  entirely in memory in the browser and is never uploaded or stored. No message or
+  photo bytes are sent to the Worker or any other server; only the same-origin Gecret
+  logo image and self-hosted woff2 message fonts are loaded.
 - **Strict headers**: CSP (only `'self'` + `https://challenges.cloudflare.com` for
   Turnstile, plus `blob:` in `img-src` so the local story-card preview can display
   its object URL), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
@@ -310,9 +313,10 @@ Each card shows the server-set sending time in the viewer's local timezone, for 
 **28 Dec 2025** when the year differs). Senders never provide a time. **Share as story**
 is the primary 44px button, while **Delete** is a quieter 44px action with confirmation.
 A 44px **Refresh** icon button (inline two-arrow SVG with `aria-label="Refresh messages"`)
-above the list reloads the newest page, spins while loading (animation disabled under
-`prefers-reduced-motion: reduce`), ignores repeat taps, and keeps the current messages if
-refreshing fails.
+sits in the header immediately left of the settings gear, matching its size and style
+with an 8px gap. It reloads the newest page, spins while loading (animation disabled
+under `prefers-reduced-motion: reduce`), ignores repeat taps, and keeps the current
+messages if refreshing fails.
 
 ## Inbox settings menu
 
@@ -336,13 +340,44 @@ and inbox bundle stay small) and works entirely in the owner's browser:
 
 - Draws **only the message box** as a transparent PNG on `<canvas>`: there is no
   full-screen background, footer, send link or reply field. Pixels outside the rounded
-  corners are fully transparent.
+  corners are fully transparent. Without a background photo this transparent box export
+  is unchanged.
+- **Optional background photo.** An **Add background photo** button opens the device
+  image picker (`accept="image/*"`). With a photo, exports become `1080x1920` PNGs with
+  the photo cover-cropped, a slight black dim overlay for readability (slider, default
+  25%), and the message box centred on top inside a safe area that keeps the top and
+  bottom `250px` completely clear. Drag the live photo preview to reposition it, and use
+  the sliders for **Photo zoom** (`100–300%`), **Message box size** (`75–115%`, layout
+  bounds guarantee it stays inside the safe area) and **Photo dim** (`0–60%`). **Remove
+  photo** returns to the transparent box export. The photo, transform, dim and theme
+  apply to every split part, each part download, Download all and Share; Share and
+  Download stay disabled while new PNGs are being prepared.
+- **Photos stay local.** The selected file is decoded with
+  `createImageBitmap(..., { imageOrientation: "from-image" })` (falling back to an
+  `HTMLImageElement`) so EXIF rotation is applied, then very large images are downscaled
+  so the longest edge is at most `2048px`; files over 50 MB are rejected before decoding.
+  Unreadable formats (including HEIC images the browser cannot decode) show a clear
+  error instead of failing the dialog. The photo is held only as an in-memory
+  canvas/bitmap, never uploaded to the Worker, logged, or written to localStorage/
+  IndexedDB; it is disposed when removed/replaced or when the dialog closes. No new CSP
+  permission is needed (the existing `img-src 'self' data: blob:` still covers local
+  preview URLs).
 - **Sizes the image to the message.** Width is calculated from the content between
   `480px` and `1080px` (short messages get a narrower box), while height follows the
   wrapped text with even `56px` padding and no large unused area. Height is capped at
   a 9:16 portrait ratio (`1920px` at `1080px` wide).
-- A small Gecret logo sits in the top-right corner inside the box; the message starts
-  below it, so the text never overlaps the logo.
+- **NGL-style header inside the box.** Every single card, and part 1 of a split
+  story, has the title **“Send me anonymous messages”** centred beside the small Gecret
+  logo on the right, followed by a thin divider line and then the message. The title
+  wraps onto multiple lines on narrow cards; the title column and logo live in
+  non-overlapping regions and are vertically centred in the header row. The header uses
+  the same Fredoka/Baloo Chettan 2 font stack at weight 400 and the active theme’s text
+  and border colours, so it works on every palette, transparent export and background
+  photo. Its height is included in sizing and splitting so no text is lost or clipped
+  and the 9:16 limit still holds.
+- Later split parts show only the message and the small page number (inside the bottom
+  padding), with no title, logo, divider or reserved header space. The page marker still
+  follows the active theme.
 - Wraps and auto-sizes text using `Intl.Segmenter` grapheme clusters, so emoji ZWJ
   sequences, flags, Malayalam conjuncts and Manglish text are never split.
   Hard line breaks, blank lines and very long unbroken words are handled. A
@@ -374,7 +409,8 @@ and inbox bundle stay small) and works entirely in the owner's browser:
   (default, the original gradient), **Light**, **Mint**, **Violet**, **Sunset** and
   **Ocean**. Swatches are 44px touch targets in a labelled radio group with a visible
   selected ring/label; changing one regenerates every preview (including all split parts)
-  with the same layout, transparent corners and logo ring. Text and page-marker colours
+  with the same header/title/divider, layout, transparent corners and logo ring. Title,
+  text and page-marker colours
   meet WCAG 4.5:1 contrast against every gradient stop. Share and Download stay disabled
   until the new-colour blobs are ready, so old colours are never exported. The last
   choice is remembered in `localStorage` (`gecret.storyTheme`) with a silent fallback to
@@ -383,8 +419,10 @@ and inbox bundle stay small) and works entirely in the owner's browser:
   show a **Split into multiple images** toggle, off by default. Splitting prefers
   paragraph boundaries, then sentences (with Malayalam/Manglish punctuation fallbacks),
   then line breaks, then words, and only breaks inside a word at grapheme boundaries
-  when one word is too long by itself. Every part keeps the same box style, logo,
-  width and font size, gets a small `1/3` marker, and is previewed together. Each PNG
+  when one word is too long by itself. Every part shares the same box style, width and
+  font size and gets a small `1/3` page marker at the bottom-left; only part 1 carries
+  the title/logo/divider header, while later parts use the reclaimed space for the
+  message. Parts are previewed together. Each PNG
   can be downloaded separately, and **Download all** waits until every blob exists, then
   triggers one `<a download>` at a time about 500ms apart in order (`gecret-1-of-3.png`,
   `gecret-2-of-3.png`, …), showing `Downloading 2 of 3` progress, ignoring repeat taps,
@@ -396,9 +434,9 @@ and inbox bundle stay small) and works entirely in the owner's browser:
   the browser can start the download.
 
 CSP note: `public/_headers` allows `blob:` in `img-src` (`img-src 'self' data:
-blob:`) so the preview `<img>` can show the locally generated PNG blob. The local
-font files use the existing `font-src 'self'`; nothing in the CSP was loosened for
-fonts.
+blob:`) so preview `<img>` elements and the local photo decode fallback can use
+in-memory blob URLs. The local font files use the existing `font-src 'self'`;
+nothing in the CSP was loosened for fonts or background photos.
 
 ## Project layout
 
@@ -426,7 +464,8 @@ src/lib/sendLink.js       builds the owner's public /to/<handle> send link (pure
 src/lib/session.js        IndexedDB session storage (private CryptoKey + login key)
 src/lib/storyLayout.js    grapheme wrapping, auto-size, font stack and message-box geometry (pure)
 src/lib/storyFonts.js     awaits self-hosted Fredoka/Baloo Chettan 2 loads with system fallback
-src/lib/storyCanvas.js    local transparent message-box canvas renderer + PNG blob export
+src/lib/storyCanvas.js    local message-box + photo composition canvas renderer and PNG blob export
+src/lib/storyPhoto.js     local photo decode/EXIF/downscale, cover-crop/box geometry and error text
 src/lib/storyDownload.js  split download filenames and sequential download helper (pure)
 src/lib/storyThemes.js    story colour palettes, contrast-safe tokens, saved theme storage (pure)
 src/inboxFonts.css        lazy @font-face rules + message-card font stack (inbox only)
@@ -435,7 +474,7 @@ src/pages/SetupPage.jsx   /setup invite-only owner setup + recovery confirmation
 src/pages/RecoverPage.jsx /recover new-device recovery (lazy chunk)
 src/pages/InboxPage.jsx   /inbox login, copy link, settings menu, notifications toggle, logout, decryption, delete, reset keys, story export (lazy chunk)
 src/components/RecoveryDetails.jsx  handle + recovery code display/copy block
-src/components/StoryCardExport.jsx story preview, colour swatches, split toggle, share/download/long-press
+src/components/StoryCardExport.jsx story preview, background photo controls, colour swatches, split toggle, share/download/long-press
 src/components/Turnstile.jsx  explicit Turnstile widget loader
 src/config.js             public build-time config (sitekey, G-Chat URL, VAPID public key)
 src/styles.css            dark, mobile-first G-Chat-style theme
@@ -829,9 +868,12 @@ date-only fallback, and UTC Today/Yesterday labels for old rows. `test/send-link
 covers building `/to/<handle>` send links from the current origin.
 `test/story-layout.test.js` covers `Intl.Segmenter` grapheme clustering, hard line
 breaks, word/very-long-word wrapping, auto-sizing, compact/variable box dimensions,
-logo placement, the 9:16 height cap, optional split thresholds and boundary priority
+the centred title header with logo on the right and no overlap, title wrapping on narrow
+cards, divider spacing, header/title font and theme drawing, the 9:16 height cap,
+optional split thresholds and boundary priority
 (paragraphs → sentences → lines → words → graphemes), consistent multi-part width/font,
-page markers, no lost/repeated text, 1000-character English, Manglish, Malayalam and
+first-part-only header with no empty header space on later parts, bottom page markers,
+no lost/repeated text, 1000-character English, Manglish, Malayalam and
 emoji messages, Malayalam conjunct clusters, the 1.5 line height and
 no-truncation/no-overlap checks. `test/story-fonts.test.js` covers the Fredoka →
 Baloo Chettan 2 → system stack at weight 400, awaiting both `document.fonts.load`
@@ -840,7 +882,11 @@ woff2/OFL asset presence, the `font-src 'self'` CSP and absence of Google Fonts 
 `test/story-download.test.js`
 covers `gecret-1-of-3.png` part filenames, ordered sequential triggering with 500ms
 waits and progress callbacks, cancellation when the dialog closes, repeat/failure
-handling and abortable delay waits. `test/story-themes.test.js` covers the six palettes,
+handling and abortable delay waits. `test/story-photo.test.js` covers the 1080×1920
+export and 250px safe-area geometry, cover-crop/drag clamping, box scaling/centring,
+downscaling huge photos, EXIF orientation option, HEIC/unreadable/oversized errors,
+slider clamping, local-only/no-storage invariants and the unchanged strict CSP.
+`test/story-themes.test.js` covers the six palettes,
 WCAG text/marker contrast against every gradient stop, logo rings, default/unknown theme
 resolution, and `localStorage` read/write/blocked-storage fallbacks. `test/worker.test.js` covers
 strict base64 decoding, submission envelope validation and the UTC day/retention
