@@ -1,17 +1,21 @@
 /**
- * Gecret Worker — sending, owner setup/recovery/inbox API + scheduled cleanup.
+ * Gecret Worker — sending, owner setup/recovery/inbox API, Web Push + scheduled cleanup.
  *
  * Privacy rules enforced here:
  * - Nothing is ever logged (no console.* calls, no request/bodies/IPs/tokens).
  * - No cookies, sessions or user agents are read or stored. The Authorization header
- *   is read only on /api/inbox routes to verify the owner login key (hashed with
- *   SHA-256 and compared in constant time); it is never logged or stored.
+ *   is read only on /api/inbox and /api/push routes to verify the owner login key
+ *   (hashed with SHA-256 and compared in constant time); it is never logged or stored.
  * - /api/setup accepts only an invite code, profile fields, the public key and the
  *   login-key hash; private keys and recovery codes never reach the server.
  * - Invites store only a SHA-256 hash of the single-use code.
  * - /api/submit stores ciphertext, a UTC day (YYYY-MM-DD), a server-set created_at
  *   timestamp and nothing about the sender. The timestamp is visible only in the
  *   owner's inbox; legacy rows without one keep created_at = NULL.
+ * - /api/push/subscribe stores only the owning owner id, the HTTPS push service
+ *   endpoint and the browser-generated push encryption keys (p256dh, auth). Push
+ *   notifications contain only the fixed title "New anonymous message": no message
+ *   text, sender data or sending time. Push failures never affect submissions.
  * - Client IPs are read from CF-Connecting-IP for one purpose only: as inputs to
  *   HMAC-SHA256(RATE_LIMIT_SECRET, ...) which produce opaque bucket keys. The raw IP
  *   never leaves memory and is never stored or logged.
@@ -52,6 +56,25 @@ export const RATE_LIMITS = Object.freeze({
 const RETENTION_DAYS = 30;
 const DAY_MS = 86_400_000;
 const textEncoder = new TextEncoder();
+
+// Web Push (RFC 8030/8291/8292) constants. Standard VAPID + aes128gcm only.
+export const PUSH_NOTIFICATION_TITLE = "New anonymous message";
+// Deliberately only the fixed title: no message text, sender data or timestamp.
+export const PUSH_NOTIFICATION_PAYLOAD = JSON.stringify({ title: PUSH_NOTIFICATION_TITLE });
+export const PUSH_ENDPOINT_MAX_LENGTH = 2048;
+const PUSH_P256DH_BYTES = 65;
+const PUSH_AUTH_BYTES = 16;
+const PUSH_RECORD_SIZE = 4096;
+const PUSH_TTL_SECONDS = 86_400;
+const VAPID_SUBJECT = "https://gecret.gecapps.workers.dev";
+const VAPID_JWT_TTL_SECONDS = 12 * 60 * 60;
+// Known browser push services (HTTPS only). Unknown hosts are rejected.
+const PUSH_SERVICE_HOSTS = new Set([
+  "fcm.googleapis.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+]);
+const WINDOWS_PUSH_HOST_SUFFIX = ".notify.windows.com";
 
 // Headers attached to every JSON response produced by the Worker
 // (static asset responses get the same treatment from public/_headers).
@@ -94,6 +117,79 @@ export function decodeBase64(value) {
   // Reject non-canonical trailing bits so each byte string has exactly one valid encoding.
   if (btoa(binary) !== value) return null;
   return bytes;
+}
+
+// Strict base64url (unpadded): URL-safe alphabet, canonical trailing bits, no padding.
+export function decodeBase64Url(value) {
+  if (typeof value !== "string" || value.length === 0 || value.length > 4096) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  if (value.length % 4 === 1) return null;
+  const padded = value + "=".repeat((4 - (value.length % 4)) % 4);
+  const standard = padded.replaceAll("-", "+").replaceAll("_", "/");
+  return decodeBase64(standard);
+}
+
+export function encodeBase64Url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+/**
+ * Accept only HTTPS push endpoints hosted by known browser push services. Rejects
+ * credentials, non-default ports, fragments, unknown hosts and overlong URLs.
+ */
+export function isAllowedPushEndpoint(endpoint) {
+  if (typeof endpoint !== "string" || endpoint.length === 0 || endpoint.length > PUSH_ENDPOINT_MAX_LENGTH) {
+    return false;
+  }
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  if (url.username || url.password) return false;
+  if (url.port) return false;
+  if (url.hash) return false;
+  const host = url.hostname.toLowerCase();
+  if (PUSH_SERVICE_HOSTS.has(host)) return true;
+  return host.length > WINDOWS_PUSH_HOST_SUFFIX.length && host.endsWith(WINDOWS_PUSH_HOST_SUFFIX);
+}
+
+/**
+ * Validate an authenticated subscribe body: only endpoint + browser push keys.
+ */
+export async function parsePushSubscriptionPayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { endpoint, keys } = data;
+  if (!isAllowedPushEndpoint(endpoint)) return null;
+  if (!keys || typeof keys !== "object" || Array.isArray(keys)) return null;
+  const { p256dh, auth } = keys;
+  const p256dhBytes = decodeBase64Url(p256dh);
+  if (!p256dhBytes || p256dhBytes.length !== PUSH_P256DH_BYTES || p256dhBytes[0] !== 0x04) return null;
+  const authBytes = decodeBase64Url(auth);
+  if (!authBytes || authBytes.length !== PUSH_AUTH_BYTES) return null;
+  try {
+    await crypto.subtle.importKey(
+      "raw",
+      p256dhBytes,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      [],
+    );
+  } catch {
+    return null;
+  }
+  return { endpoint, p256dh, auth };
+}
+
+export function parsePushUnsubscribePayload(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const { endpoint } = data;
+  if (!isAllowedPushEndpoint(endpoint)) return null;
+  return { endpoint };
 }
 
 /**
@@ -250,6 +346,216 @@ async function hmacHex(secret, message) {
   );
   const signature = await crypto.subtle.sign("HMAC", key, textEncoder.encode(message));
   return Array.from(new Uint8Array(signature), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hkdfSha256(ikm, salt, info, length) {
+  const key = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "HKDF", hash: "SHA-256", salt, info },
+    key,
+    length * 8,
+  );
+  return new Uint8Array(bits);
+}
+
+// VAPID_PRIVATE_KEY is a P-256 JWK JSON string (see scripts/generate-vapid-keys.mjs).
+// The public key is derived from its x/y coordinates, avoiding a second secret.
+async function loadVapid(env) {
+  const raw = env?.VAPID_PRIVATE_KEY;
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let jwk;
+  try {
+    jwk = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!jwk || jwk.kty !== "EC" || jwk.crv !== "P-256") return null;
+  if (typeof jwk.x !== "string" || typeof jwk.y !== "string" || typeof jwk.d !== "string") {
+    return null;
+  }
+  const x = decodeBase64Url(jwk.x);
+  const y = decodeBase64Url(jwk.y);
+  if (!x || !y || x.length !== 32 || y.length !== 32) return null;
+  const publicBytes = new Uint8Array(65);
+  publicBytes[0] = 0x04;
+  publicBytes.set(x, 1);
+  publicBytes.set(y, 33);
+  let privateKey;
+  try {
+    privateKey = await crypto.subtle.importKey(
+      "jwk",
+      { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, d: jwk.d },
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+  } catch {
+    return null;
+  }
+  return { privateKey, publicKey: encodeBase64Url(publicBytes) };
+}
+
+async function buildVapidAuthorization(endpoint, vapid, nowMs) {
+  const audience = new URL(endpoint).origin;
+  const header = encodeBase64Url(
+    textEncoder.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })),
+  );
+  const payload = encodeBase64Url(
+    textEncoder.encode(
+      JSON.stringify({
+        aud: audience,
+        exp: Math.floor(nowMs / 1000) + VAPID_JWT_TTL_SECONDS,
+        sub: VAPID_SUBJECT,
+      }),
+    ),
+  );
+  const signingInput = `${header}.${payload}`;
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    vapid.privateKey,
+    textEncoder.encode(signingInput),
+  );
+  const token = `${signingInput}.${encodeBase64Url(new Uint8Array(signature))}`;
+  return `vapid t=${token}, k=${vapid.publicKey}`;
+}
+
+// RFC 8291 aes128gcm content encoding for a single push message record.
+async function encryptPushPayload(subscription, payloadBytes) {
+  const clientPublic = decodeBase64Url(subscription.p256dh);
+  const authSecret = decodeBase64Url(subscription.auth);
+  if (!clientPublic || clientPublic.length !== PUSH_P256DH_BYTES || clientPublic[0] !== 0x04) {
+    throw new Error("bad subscription key");
+  }
+  if (!authSecret || authSecret.length !== PUSH_AUTH_BYTES) throw new Error("bad auth secret");
+
+  const clientKey = await crypto.subtle.importKey(
+    "raw",
+    clientPublic,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    [],
+  );
+  const ephemeral = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  );
+  const ephemeralPublic = new Uint8Array(await crypto.subtle.exportKey("raw", ephemeral.publicKey));
+  const shared = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "ECDH", public: clientKey },
+      ephemeral.privateKey,
+      256,
+    ),
+  );
+
+  const keyInfo = new Uint8Array(
+    textEncoder.encode("WebPush: info\0").length + clientPublic.length + ephemeralPublic.length,
+  );
+  let offset = 0;
+  const infoPrefix = textEncoder.encode("WebPush: info\0");
+  keyInfo.set(infoPrefix, offset);
+  offset += infoPrefix.length;
+  keyInfo.set(clientPublic, offset);
+  offset += clientPublic.length;
+  keyInfo.set(ephemeralPublic, offset);
+
+  const ikm = await hkdfSha256(shared, authSecret, keyInfo, 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdfSha256(
+    ikm,
+    salt,
+    textEncoder.encode("Content-Encoding: aes128gcm\0"),
+    16,
+  );
+  const nonce = await hkdfSha256(
+    ikm,
+    salt,
+    textEncoder.encode("Content-Encoding: nonce\0"),
+    12,
+  );
+  const contentKey = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const plaintext = new Uint8Array(payloadBytes.length + 1);
+  plaintext.set(payloadBytes, 0);
+  plaintext[payloadBytes.length] = 0x02; // last-record delimiter
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce, tagLength: 128 },
+      contentKey,
+      plaintext,
+    ),
+  );
+
+  // aes128gcm header: salt(16) || rs(4, big-endian) || idlen(1) || keyid(65) || ciphertext.
+  const body = new Uint8Array(16 + 4 + 1 + ephemeralPublic.length + ciphertext.length);
+  body.set(salt, 0);
+  new DataView(body.buffer).setUint32(16, PUSH_RECORD_SIZE, false);
+  body[20] = ephemeralPublic.length;
+  body.set(ephemeralPublic, 21);
+  body.set(ciphertext, 21 + ephemeralPublic.length);
+  return body;
+}
+
+async function sendWebPush(subscription, payloadBytes, vapid, nowMs) {
+  if (!isAllowedPushEndpoint(subscription.endpoint)) return { remove: false, status: 0 };
+  const authorization = await buildVapidAuthorization(subscription.endpoint, vapid, nowMs);
+  const body = await encryptPushPayload(subscription, payloadBytes);
+  const response = await fetch(subscription.endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: authorization,
+      "Content-Encoding": "aes128gcm",
+      "Content-Type": "application/octet-stream",
+      TTL: String(PUSH_TTL_SECONDS),
+    },
+    body,
+    signal: AbortSignal.timeout(10_000),
+  });
+  return { remove: response.status === 404 || response.status === 410, status: response.status };
+}
+
+/**
+ * Notify every subscribed device of one owner. Called from ctx.waitUntil after the
+ * message is stored. Never throws, never logs, and removes subscriptions on 404/410.
+ */
+export async function notifyOwner(env, ownerId, nowMs = Date.now()) {
+  try {
+    const vapid = await loadVapid(env);
+    if (!vapid) return;
+    const result = await env.DB.prepare(
+      "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE owner_id = ?",
+    )
+      .bind(ownerId)
+      .all();
+    const subscriptions = Array.isArray(result?.results) ? result.results : [];
+    if (subscriptions.length === 0) return;
+
+    const payloadBytes = textEncoder.encode(PUSH_NOTIFICATION_PAYLOAD);
+    const expired = [];
+    await Promise.all(
+      subscriptions.map(async (subscription) => {
+        try {
+          const outcome = await sendWebPush(subscription, payloadBytes, vapid, nowMs);
+          if (outcome.remove) expired.push(subscription.endpoint);
+        } catch {
+          // Push failures are isolated per device and never logged.
+        }
+      }),
+    );
+    if (expired.length > 0) {
+      try {
+        await env.DB.batch(
+          expired.map((endpoint) =>
+            env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").bind(endpoint),
+          ),
+        );
+      } catch {
+        // Best effort cleanup; a later send or reset will remove stale rows.
+      }
+    }
+  } catch {
+    // Never let a background push failure surface or get logged.
+  }
 }
 
 // Atomically increment a bucket, starting a fresh window if the old one expired.
@@ -482,6 +788,43 @@ async function handleDeleteInboxItem(request, env, rawId) {
   return json({ ok: true });
 }
 
+async function handlePushSubscribe(request, env) {
+  const auth = await authenticateOwner(request, env);
+  if (auth.status !== "ok") return authErrorResponse(auth);
+
+  const { data, error } = await readJsonObject(request);
+  if (error) return error;
+  const payload = await parsePushSubscriptionPayload(data);
+  if (!payload) return errorJson(400, "invalid_request");
+
+  await env.DB.prepare(
+    `INSERT INTO push_subscriptions (endpoint, owner_id, p256dh, auth)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       owner_id = excluded.owner_id,
+       p256dh = excluded.p256dh,
+       auth = excluded.auth`,
+  )
+    .bind(payload.endpoint, auth.owner.id, payload.p256dh, payload.auth)
+    .run();
+  return json({ ok: true });
+}
+
+async function handlePushUnsubscribe(request, env) {
+  const auth = await authenticateOwner(request, env);
+  if (auth.status !== "ok") return authErrorResponse(auth);
+
+  const { data, error } = await readJsonObject(request);
+  if (error) return error;
+  const payload = parsePushUnsubscribePayload(data);
+  if (!payload) return errorJson(400, "invalid_request");
+
+  await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? AND owner_id = ?")
+    .bind(payload.endpoint, auth.owner.id)
+    .run();
+  return json({ ok: true });
+}
+
 async function readJsonObject(request) {
   const body = await readBodyLimited(request, MAX_BODY_BYTES);
   if (body === TOO_LARGE) return { error: errorJson(413, "payload_too_large") };
@@ -583,20 +926,22 @@ async function handleResetInboxKeys(request, env) {
   const payload = await parseResetPayload(data);
   if (!payload) return errorJson(400, "invalid_request");
 
-  // Atomic: replace the owner's credentials and delete every message encrypted to
-  // the old public key. Old login keys and recovery codes stop working immediately.
+  // Atomic: replace the owner's credentials, delete every message encrypted to
+  // the old public key and remove all push subscriptions for that owner. Old login
+  // keys and recovery codes stop working immediately.
   const results = await env.DB.batch([
     env.DB.prepare(
       "UPDATE owners SET public_key = ?, login_key_hash = ? WHERE id = ? AND revoked = 0",
     ).bind(payload.public_key, payload.login_key_hash, auth.owner.id),
     env.DB.prepare("DELETE FROM submissions WHERE owner_id = ?").bind(auth.owner.id),
+    env.DB.prepare("DELETE FROM push_subscriptions WHERE owner_id = ?").bind(auth.owner.id),
   ]);
 
   if (!(Number(results?.[0]?.meta?.changes) > 0)) return errorJson(401, "unauthorized");
   return json({ ok: true });
 }
 
-async function handleSubmit(request, env) {
+async function handleSubmit(request, env, ctx) {
   const body = await readBodyLimited(request, MAX_BODY_BYTES);
   if (body === TOO_LARGE) return errorJson(413, "payload_too_large");
   if (!body) return errorJson(400, "invalid_request");
@@ -646,6 +991,12 @@ async function handleSubmit(request, env) {
     )
     .run();
 
+  // 5. Notify every subscribed device after storing, in the background. A push
+  // failure must never fail or delay the 201 response.
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(notifyOwner(env, owner.id, nowMs));
+  }
+
   return json({ ok: true }, 201);
 }
 
@@ -653,10 +1004,10 @@ function methodNotAllowed(allow) {
   return errorJson(405, "method_not_allowed", { Allow: allow });
 }
 
-async function routeApi(request, env, url) {
+async function routeApi(request, env, url, ctx) {
   if (url.pathname === "/api/submit") {
     if (request.method !== "POST") return methodNotAllowed("POST");
-    return handleSubmit(request, env);
+    return handleSubmit(request, env, ctx);
   }
   if (url.pathname === "/api/setup") {
     if (request.method !== "POST") return methodNotAllowed("POST");
@@ -669,6 +1020,14 @@ async function routeApi(request, env, url) {
   if (url.pathname === "/api/inbox/reset") {
     if (request.method !== "POST") return methodNotAllowed("POST");
     return handleResetInboxKeys(request, env);
+  }
+  if (url.pathname === "/api/push/subscribe") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handlePushSubscribe(request, env);
+  }
+  if (url.pathname === "/api/push/unsubscribe") {
+    if (request.method !== "POST") return methodNotAllowed("POST");
+    return handlePushUnsubscribe(request, env);
   }
   const inboxItemMatch = /^\/api\/inbox\/([^/]+)$/.exec(url.pathname);
   if (inboxItemMatch) {
@@ -695,15 +1054,18 @@ export async function runCleanup(env, nowMs = Date.now()) {
     env.DB.prepare("DELETE FROM invites WHERE used_at IS NULL AND created_at < ?").bind(
       inviteCutoffIso(nowMs),
     ),
+    env.DB.prepare(
+      "DELETE FROM push_subscriptions WHERE owner_id NOT IN (SELECT id FROM owners)",
+    ),
   ]);
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/")) {
       try {
-        return await routeApi(request, env, url);
+        return await routeApi(request, env, url, ctx);
       } catch {
         // Never log the error: it could contain bound request data.
         return errorJson(500, "server_error");

@@ -5,9 +5,12 @@
  * wrapping, auto-sizing and variable box geometry can be unit tested in Node.
  */
 
-export const STORY_FONT_STACK =
-  'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Malayalam", sans-serif';
-export const STORY_FONT_WEIGHT = 600;
+export const STORY_LATIN_FONT_FAMILY = "Fredoka";
+export const STORY_MALAYALAM_FONT_FAMILY = "Baloo Chettan 2";
+export const STORY_SYSTEM_FONT_STACK =
+  'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Malayalam", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+export const STORY_FONT_STACK = `"${STORY_LATIN_FONT_FAMILY}", "${STORY_MALAYALAM_FONT_FAMILY}", ${STORY_SYSTEM_FONT_STACK}`;
+export const STORY_FONT_WEIGHT = 400;
 
 export const STORY_GEOMETRY = Object.freeze({
   maxWidth: 1080,
@@ -25,7 +28,9 @@ export const STORY_GEOMETRY = Object.freeze({
   message: Object.freeze({
     maxFontSize: 60,
     minFontSize: 28,
-    lineHeightRatio: 1.35,
+    // Baloo Chettan 2's natural line box is ~1.47em; keep extra breathing room
+    // for Malayalam marks and emoji fallbacks so lines never clip.
+    lineHeightRatio: 1.5,
   }),
 });
 

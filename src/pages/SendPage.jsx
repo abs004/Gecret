@@ -347,7 +347,9 @@ function SendForm({ owner, handle }) {
 
           <p className="privacy-note">
             We don't store who sent this. Messages are encrypted so only {owner.display_name} can read
-            them. The sending time is stored and shown only in their inbox.
+            them. The sending time is stored and shown only in their inbox. If they enabled
+            notifications, the alert says only "New anonymous message" — no message text, sender
+            details or time.
           </p>
         </form>
       </section>

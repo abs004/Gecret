@@ -5,3 +5,6 @@
 # `wrangler secret put RATE_LIMIT_SECRET` (see README).
 TURNSTILE_SECRET=1x0000000000000000000000000000000AA
 RATE_LIMIT_SECRET=dev-only-rate-limit-secret-change-me-before-deploying
+# Web Push VAPID private key (P-256 JWK JSON). Run `npm run vapid:keys` to generate a
+# pair and paste the single-line VAPID_PRIVATE_KEY value here (never commit real keys).
+# VAPID_PRIVATE_KEY={"kty":"EC","crv":"P-256","x":"...","y":"...","d":"..."}

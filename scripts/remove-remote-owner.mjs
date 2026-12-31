@@ -46,14 +46,16 @@ const wranglerBin = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler
 if (!existsSync(wranglerBin)) fail("wrangler is not installed. Run `npm install` first.");
 
 const confirmed = await confirm(
-  `\nThis will DELETE owner @${handle} and ALL of its submissions from the REMOTE D1 database (${DB_NAME}).\n` +
+  `\nThis will DELETE owner @${handle}, ALL of its submissions and push subscriptions from the REMOTE D1 database (${DB_NAME}).\n` +
     "This cannot be undone. Continue? [y/N] ",
 );
 if (!confirmed) fail("Aborted. Nothing was changed in the remote database.");
 
 const sqlString = (value) => `'${value.replaceAll("'", "''")}'`;
+const ownerMatch = `SELECT id FROM owners WHERE handle = ${sqlString(handle)}`;
 const sql =
-  `DELETE FROM submissions WHERE owner_id IN (SELECT id FROM owners WHERE handle = ${sqlString(handle)}); ` +
+  `DELETE FROM submissions WHERE owner_id IN (${ownerMatch}); ` +
+  `DELETE FROM push_subscriptions WHERE owner_id IN (${ownerMatch}); ` +
   `DELETE FROM owners WHERE handle = ${sqlString(handle)};`;
 
 try {
@@ -73,5 +75,7 @@ try {
   fail(`Could not remove the remote owner:\n${details}`);
 }
 
-console.log(`\nRemoved owner @${handle} and all of its submissions from the REMOTE database.`);
+console.log(
+  `\nRemoved owner @${handle}, all of its submissions and push subscriptions from the REMOTE database.`,
+);
 console.log(`Rate-limit buckets for it will expire on their own (daily/hourly windows).\n`);

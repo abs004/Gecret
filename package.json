@@ -17,7 +17,8 @@
     "owner:remote": "node scripts/create-remote-owner.mjs",
     "owner:remove": "node scripts/remove-remote-owner.mjs",
     "invite:dev": "node scripts/create-invite.mjs local",
-    "invite:remote": "node scripts/create-invite.mjs remote"
+    "invite:remote": "node scripts/create-invite.mjs remote",
+    "vapid:keys": "node scripts/generate-vapid-keys.mjs"
   },
   "dependencies": {
     "ogl": "^1.0.11",

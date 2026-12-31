@@ -1,4 +1,4 @@
-export default function Shell({ children }) {
+export default function Shell({ children, topAction = null }) {
   return (
     <div className="page">
       <header className="topbar">
@@ -13,6 +13,7 @@ export default function Shell({ children }) {
           <span aria-hidden="true">Gecret</span>
         </span>
       </header>
+      {topAction ? <div className="top-action">{topAction}</div> : null}
       <main className="main">{children}</main>
       <footer className="foot">Anonymous messages, encrypted end to end.</footer>
     </div>

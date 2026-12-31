@@ -18,6 +18,10 @@ const schemaCreatedAt = readFileSync(
   new URL("../migrations/0002_submission_created_at.sql", import.meta.url),
   "utf8",
 );
+const schemaPushSubscriptions = readFileSync(
+  new URL("../migrations/0003_push_subscriptions.sql", import.meta.url),
+  "utf8",
+);
 const b64 = (bytes) => Buffer.from(bytes).toString("base64");
 const encrypt = new TextEncoder();
 
@@ -26,6 +30,7 @@ function createDb() {
   sqlite.exec("PRAGMA foreign_keys = ON;");
   sqlite.exec(schema);
   sqlite.exec(schemaCreatedAt);
+  sqlite.exec(schemaPushSubscriptions);
 
   const d1 = {
     prepare(sql) {

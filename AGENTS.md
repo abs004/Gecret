@@ -19,10 +19,16 @@ Messages are English, Manglish and Malayalam script.
    a server-set created_at sending timestamp (nullable for older rows). The
    sending time is stored and visible only to the inbox owner. Store nothing
    else new about the sender.
-5. Retention: submissions older than 30 days are deleted.
-6. No third-party scripts, fonts or analytics except Cloudflare Turnstile.
+5. Push subscriptions are stored, linked to the owner (several devices per
+   owner): only the HTTPS push service endpoint and the browser-generated
+   encryption keys (p256dh, auth). No sender data, message text or notification
+   history. Any push notification says only "New anonymous message" and opens
+   /inbox. Subscriptions are removed on logout/unsubscribe, key reset, owner
+   removal and on push-service 404/410.
+6. Retention: submissions older than 30 days are deleted.
+7. No third-party scripts, fonts or analytics except Cloudflare Turnstile.
    Strict CSP. Referrer-Policy: no-referrer.
-7. Use WebCrypto only. Never invent crypto. Never log or print secrets.
+8. Use WebCrypto only. Never invent crypto. Never log or print secrets.
 
 ## Stack and constraints
 - React + Vite frontend served as static assets by a single Cloudflare Worker,
@@ -34,7 +40,9 @@ Messages are English, Manglish and Malayalam script.
 - D1 database already created: name gecret-db, id
   206f88da-992d-42f4-9922-00d1fb8b1a1e. Use the binding name DB.
 - Turnstile widget already created. Secrets (TURNSTILE_SECRET,
-  RATE_LIMIT_SECRET) are set with wrangler, never committed.
+  RATE_LIMIT_SECRET, VAPID_PRIVATE_KEY) are set with wrangler, never committed.
+  The public VAPID key (VITE_VAPID_PUBLIC_KEY) lives in `.env.production`;
+  `npm run vapid:keys` generates a local key pair.
 - Disable request logging: observability.enabled = false.
 - Keep dependencies and bundle size small; justify any new dependency.
 - Style: G-Chat theme (dark, mobile-first).
@@ -48,7 +56,7 @@ Messages are English, Manglish and Malayalam script.
 ## Roadmap
 1. Sending side (public form, crypto, submit endpoint, rate limits)
 2. Owner side (invites, setup, login, inbox with decryption)
-3. PWA install, web push alerts, daily cleanup, story-card export
+3. PWA install, daily cleanup, story-card export (done); web push alerts (done)
 
 ## Working agreements
 - Run build and tests before saying a task is done, and summarize changes.

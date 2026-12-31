@@ -4,9 +4,10 @@
  * No message content leaves the page. The only network request is the same-origin
  * Gecret logo asset. Fonts are system fonts only (no web fonts).
  */
+import { loadStoryFonts } from "./storyFonts.js";
 import {
-  STORY_FONT_STACK,
   STORY_FONT_WEIGHT,
+  STORY_SYSTEM_FONT_STACK,
   layoutStoryCard,
   layoutStoryParts,
   splitStoryMessage,
@@ -41,7 +42,7 @@ function roundedRectPath(ctx, x, y, width, height, radius) {
   ctx.closePath();
 }
 
-function drawLogo(ctx, logo, box, theme) {
+function drawLogo(ctx, logo, box, theme, fontStack) {
   ctx.save();
   roundedRectPath(ctx, box.x, box.y, box.size, box.size, box.radius);
   if (logo) {
@@ -51,7 +52,8 @@ function drawLogo(ctx, logo, box, theme) {
     ctx.fillStyle = "#02dd82";
     ctx.fill();
     ctx.fillStyle = "#04211d";
-    ctx.font = `700 ${Math.round(box.size * 0.58)}px ${STORY_FONT_STACK}`;
+    // Weight 400 only: never synthesize a bold face for the fallback mark.
+    ctx.font = `${STORY_FONT_WEIGHT} ${Math.round(box.size * 0.58)}px ${fontStack}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("G", box.x + box.size / 2, box.y + box.size / 2 + 3);
@@ -74,18 +76,18 @@ function drawLogo(ctx, logo, box, theme) {
   ctx.restore();
 }
 
-function drawMarker(ctx, marker, theme) {
+function drawMarker(ctx, marker, theme, fontStack) {
   if (!marker) return;
   ctx.save();
   ctx.fillStyle = theme.marker;
-  ctx.font = `600 ${marker.fontSize}px ${STORY_FONT_STACK}`;
+  ctx.font = `${STORY_FONT_WEIGHT} ${marker.fontSize}px ${fontStack}`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(marker.text, marker.x, marker.y);
   ctx.restore();
 }
 
-function drawMessageBox(ctx, story, logo, theme) {
+function drawMessageBox(ctx, story, logo, theme, fontStack) {
   const { width, height, radius, message } = story;
 
   ctx.clearRect(0, 0, width, height);
@@ -109,15 +111,15 @@ function drawMessageBox(ctx, story, logo, theme) {
   ctx.stroke();
   ctx.restore();
 
-  drawLogo(ctx, logo, story.logo, theme);
-  drawMarker(ctx, story.marker, theme);
+  drawLogo(ctx, logo, story.logo, theme, fontStack);
+  drawMarker(ctx, story.marker, theme, fontStack);
 
   if (message.lines.length > 0) {
     ctx.save();
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     ctx.fillStyle = theme.text;
-    ctx.font = `${STORY_FONT_WEIGHT} ${message.fontSize}px ${STORY_FONT_STACK}`;
+    ctx.font = `${STORY_FONT_WEIGHT} ${message.fontSize}px ${fontStack}`;
     let y = message.top;
     for (const line of message.lines) {
       const baseline = y + message.lineHeight / 2 + message.fontSize * 0.33;
@@ -128,9 +130,9 @@ function drawMessageBox(ctx, story, logo, theme) {
   }
 }
 
-function createCanvasMeasure(ctx) {
+function createCanvasMeasure(ctx, fontStack) {
   return (text, fontSize) => {
-    ctx.font = `${STORY_FONT_WEIGHT} ${fontSize}px ${STORY_FONT_STACK}`;
+    ctx.font = `${STORY_FONT_WEIGHT} ${fontSize}px ${fontStack}`;
     return ctx.measureText(text).width;
   };
 }
@@ -163,14 +165,17 @@ export async function createStoryBlobs({
   const measureCtx = measureCanvas.getContext("2d");
   if (!measureCtx) throw new Error("Canvas is unavailable.");
 
-  const [logo] = await Promise.all([
+  // Await both message fonts before measuring, wrapping, splitting or drawing.
+  const [fontResult, logo] = await Promise.all([
+    loadStoryFonts(message),
     loadStoryLogo(),
     document.fonts && document.fonts.ready
       ? Promise.resolve(document.fonts.ready).catch(() => {})
       : Promise.resolve(),
   ]);
 
-  const measure = createCanvasMeasure(measureCtx);
+  const fontStack = fontResult.fontStack || STORY_SYSTEM_FONT_STACK;
+  const measure = createCanvasMeasure(measureCtx, fontStack);
   let stories;
   if (split) {
     const parts = splitStoryMessage(message);
@@ -191,7 +196,7 @@ export async function createStoryBlobs({
     // Setting the dimensions resets context state; drawMessageBox configures it again.
     canvas.width = story.width;
     canvas.height = story.height;
-    drawMessageBox(ctx, story, logo, theme);
+    drawMessageBox(ctx, story, logo, theme, fontStack);
     blobs.push(await canvasToBlob(canvas));
   }
   return blobs;

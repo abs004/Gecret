@@ -1,10 +1,13 @@
 // Public build-time configuration (Vite). Never put secrets in VITE_* variables.
 
-export const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITEKEY || "").trim();
+const env = import.meta.env ?? {};
+
+export const TURNSTILE_SITE_KEY = (env.VITE_TURNSTILE_SITEKEY || "").trim();
+export const VAPID_PUBLIC_KEY = (env.VITE_VAPID_PUBLIC_KEY || "").trim();
 
 // Returns the configured G-Chat URL with ?ref=gecret appended, or null when not configured.
 export function gchatInviteUrl() {
-  const raw = (import.meta.env.VITE_GCHAT_URL || "").trim();
+  const raw = (env.VITE_GCHAT_URL || "").trim();
   if (!raw) return null;
   try {
     const url = new URL(raw);

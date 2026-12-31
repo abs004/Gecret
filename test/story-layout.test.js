@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  STORY_FONT_STACK,
+  STORY_FONT_WEIGHT,
   STORY_GEOMETRY,
+  STORY_LATIN_FONT_FAMILY,
+  STORY_MALAYALAM_FONT_FAMILY,
   STORY_SPLIT,
+  STORY_SYSTEM_FONT_STACK,
   graphemeLength,
   isLongStoryMessage,
   layoutFittedText,
@@ -45,10 +50,26 @@ const LONG_SAMPLES = {
   unbroken: "W".repeat(1000), // worst-case wide unbroken text
 };
 
-test("segmentGraphemes keeps emoji sequences, flags and Indic clusters together", () => {
+test("story typography uses Fredoka 400 with Baloo Chettan 2 Malayalam fallback", () => {
+  assert.equal(STORY_LATIN_FONT_FAMILY, "Fredoka");
+  assert.equal(STORY_MALAYALAM_FONT_FAMILY, "Baloo Chettan 2");
+  assert.equal(STORY_FONT_WEIGHT, 400);
+  assert.equal(
+    STORY_FONT_STACK,
+    `"Fredoka", "Baloo Chettan 2", ${STORY_SYSTEM_FONT_STACK}`,
+  );
+  assert.ok(STORY_FONT_STACK.startsWith('"Fredoka", "Baloo Chettan 2"'));
+  assert.ok(STORY_FONT_STACK.includes("Noto Sans Malayalam"));
+  assert.ok(STORY_FONT_STACK.includes("Emoji"));
+  assert.equal(STORY_GEOMETRY.message.lineHeightRatio, 1.5);
+});
+
+test("segmentGraphemes keeps emoji sequences, flags and Malayalam conjuncts together", () => {
   const clusters = segmentGraphemes("👨‍👩‍👧‍👦🇮🇳👍🏽");
   assert.deepEqual(clusters, ["👨‍👩‍👧‍👦", "🇮🇳", "👍🏽"]);
   assert.deepEqual(segmentGraphemes("നി"), ["നി"]);
+  assert.deepEqual(segmentGraphemes("ന്റക്ക"), ["ന്റ", "ക്ക"]);
+  assert.deepEqual(segmentGraphemes("ശ്രീക്കുട്ടൻ"), ["ശ്രീ", "ക്കു", "ട്ട", "ൻ"]);
   assert.deepEqual(segmentGraphemes(""), []);
 });
 
@@ -156,14 +177,20 @@ test("longer messages widen the box while height follows the text", () => {
   assert.ok(wide.height <= Math.floor(wide.width * STORY_GEOMETRY.maxHeightRatio));
 });
 
-test("multi-line short lines widen the box instead of exceeding 9:16", () => {
+test("multi-line short lines widen the box and stay within 9:16 with the taller line height", () => {
   const message = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join("\n");
   const story = layoutStoryCard({ message, measure: makeMeasure(0.6) });
 
   assert.ok(story.width > STORY_GEOMETRY.minWidth);
   assert.ok(story.width <= STORY_GEOMETRY.maxWidth);
-  assert.equal(story.message.fontSize, STORY_GEOMETRY.message.maxFontSize);
+  assert.ok(story.message.fontSize <= STORY_GEOMETRY.message.maxFontSize);
+  assert.ok(story.message.fontSize >= STORY_GEOMETRY.message.minFontSize);
+  assert.equal(
+    story.message.lineHeight,
+    Math.round(story.message.fontSize * STORY_GEOMETRY.message.lineHeightRatio),
+  );
   assert.ok(story.height <= Math.floor(story.width * STORY_GEOMETRY.maxHeightRatio));
+  assert.ok(story.message.top + story.message.height + STORY_GEOMETRY.padding <= story.height);
   assert.equal(story.message.lines.length, 20);
 });
 
@@ -265,7 +292,7 @@ test("splitStoryMessage handles Malayalam/Manglish punctuation and little punctu
 });
 
 test("splitStoryMessage never splits a grapheme unless one word is too long by itself", () => {
-  const clusters = ["👨‍👩‍👧‍👦", "🇮🇳", "നി"];
+  const clusters = ["👨‍👩‍👧‍👦", "🇮🇳", "നി", "ന്റ", "ക്ക", "ശ്രീ"];
   const longWord = clusters.join("").repeat(10);
   const parts = splitStoryMessage(longWord, { maxPartChars: 4 });
   assert.ok(parts.length > 1);
