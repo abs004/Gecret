@@ -1476,12 +1476,7 @@ function Inbox({
                       {pushMessage}
                     </p>
                   ) : null}
-                  <p className="inbox-menu-privacy">{PUSH_SUBSCRIPTION_NOTICE}</p>
-                  <p className="inbox-menu-privacy">
-                    Encrypted messages, their sending time and push subscriptions are stored on the
-                    server. Deleting a message removes it from the inbox, but copies may remain in
-                    database backups. The person running this site controls the code your browser runs.
-                  </p>
+                  
                   <div className="inbox-menu-sep" role="separator" />
                   <button
                     type="button"
