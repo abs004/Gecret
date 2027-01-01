@@ -15,6 +15,7 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#111821", "#0a0e14"]),
     border: "#263243",
     text: "#e6edf5",
+    headerText: "#e6edf5",
     marker: "#9fb0c3",
   }),
   Object.freeze({
@@ -24,6 +25,7 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#ffffff", "#eef2f7"]),
     border: "#c5d0de",
     text: "#0b1220",
+    headerText: "#0b1220",
     marker: "#3f4c5f",
   }),
   Object.freeze({
@@ -33,6 +35,7 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#062f2a", "#0d5748", "#167a63"]),
     border: "#2a8f76",
     text: "#f0fff9",
+    headerText: "#f0fff9",
     marker: "#d4fbe9",
   }),
   Object.freeze({
@@ -42,6 +45,7 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#26133f", "#3c2065", "#55308a"]),
     border: "#7a55b0",
     text: "#f7f0ff",
+    headerText: "#f7f0ff",
     marker: "#e0ccff",
   }),
   Object.freeze({
@@ -51,6 +55,7 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#3d0f1b", "#6d2022", "#973a1c"]),
     border: "#c25a2f",
     text: "#fff5e9",
+    headerText: "#fff5e9",
     marker: "#ffd7b8",
   }),
   Object.freeze({
@@ -60,7 +65,28 @@ export const STORY_THEMES = Object.freeze([
     background: Object.freeze(["#041e33", "#083a55", "#0c5573"]),
     border: "#1e7b9e",
     text: "#ecf8ff",
+    headerText: "#ecf8ff",
     marker: "#b5e6ff",
+  }),
+  Object.freeze({
+    id: "rose",
+    label: "Rose",
+    headerBackground: Object.freeze(["#b31860", "#7b0f42"]),
+    background: Object.freeze(["#ffe8f1", "#f8cbdc"]),
+    border: "#c4588a",
+    text: "#3b1024",
+    headerText: "#fff2f8",
+    marker: "#7a1a48",
+  }),
+  Object.freeze({
+    id: "gold",
+    label: "Gold",
+    headerBackground: Object.freeze(["#b45309", "#8a3a06"]),
+    background: Object.freeze(["#fff7e3", "#f5e3bd"]),
+    border: "#c7862b",
+    text: "#332006",
+    headerText: "#fff9ec",
+    marker: "#70400a",
   }),
 ]);
 

@@ -678,7 +678,7 @@ test("canvas header uses the shared story fonts, theme colours and first-part-on
   assert.match(layoutSource, /STORY_TITLE_FONT_WEIGHT = 600/);
   assert.match(canvasSource, /function drawStoryHeader\(/);
   assert.match(canvasSource, /if \(!header\) return;/);
-  assert.match(canvasSource, /ctx\.fillStyle = theme\.text;/);
+  assert.match(canvasSource, /ctx\.fillStyle = theme\.headerText;/);
   assert.match(canvasSource, /ctx\.textAlign = "center";/);
   assert.match(
     canvasSource,
@@ -696,6 +696,7 @@ test("canvas header uses the shared story fonts, theme colours and first-part-on
   );
   assert.match(messageSection, /const messageCenterX = message\.left \+ message\.maxWidth \/ 2;/);
   assert.match(messageSection, /ctx\.textAlign = "center";/);
+  assert.match(messageSection, /ctx\.fillStyle = theme\.text;/);
   assert.match(messageSection, /ctx\.fillText\(line\.text, messageCenterX, baseline\)/);
   // The title is no longer passed through wrapText; it is laid out as one line.
   assert.doesNotMatch(layoutSource, /wrapText\(STORY_HEADER_TITLE/);

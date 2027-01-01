@@ -51,7 +51,7 @@ function drawStoryHeader(ctx, header, theme, titleFont) {
   const centerX = title.left + title.maxWidth / 2;
 
   ctx.save();
-  ctx.fillStyle = theme.text;
+  ctx.fillStyle = theme.headerText;
   ctx.font = `${titleFont.weight} ${title.fontSize}px ${titleFont.stack}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "alphabetic";

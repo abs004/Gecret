@@ -259,7 +259,9 @@ export default function StoryCardExport({ message, handle, onClose }) {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     function onKeyDown(event) {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {

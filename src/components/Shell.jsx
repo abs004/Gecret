@@ -1,6 +1,6 @@
-export default function Shell({ children, topAction = null }) {
+export default function Shell({ children, topAction = null, className = "" }) {
   return (
-    <div className="page">
+    <div className={className ? `page ${className}` : "page"}>
       <header className="topbar">
         <span className="brand">
           <img

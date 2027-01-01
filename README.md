@@ -35,9 +35,18 @@ should be replaced with current production images (portrait phone viewport).
   `/recover` on a new device, and destructive key reset from the inbox.
 - **Owner inbox** at `/inbox`: decrypts messages locally, shows the server-set sending
   time in local time (legacy rows show date only), supports paging/refresh, delete with
-  confirmation, copy send link, log out, and a settings menu.
+  confirmation, copy send link, log out, and a settings menu. Mobile stays the existing
+  single column; from 900px the inbox uses one centred ~680px column (max-width 728px
+  including page padding) with even 16px spacing between content-sized cards in
+  newest-first order. Header, refresh, settings and **Copy my link** align to the same
+  column. Cards have comfortable padding, readable line lengths, slightly larger text
+  for short messages (up to 120 characters), and date plus actions stay on one tidy
+  footer row; long messages wrap without stretching the column. The story/share dialog
+  becomes two panes on desktop (preview beside controls) inside the window height with
+  internal scrolling. Controls keep colour accents, hover and visible keyboard focus
+  states, and dialogs close with Escape.
 - **Story-card export**: renders a transparent PNG message box locally (or 1080×1920
-  with an optional local background photo), six colour themes, NGL-style header on
+  with an optional local background photo), eight colour themes, NGL-style header on
   part 1, grapheme-safe wrapping, optional splitting for long messages, share sheet or
   PNG download, and long-press saving in in-app browsers. Nothing is uploaded.
 - **PWA install and offline shell**: the inbox is installable (standalone, `/inbox`),
@@ -441,11 +450,15 @@ and works entirely in the owner's browser:
   The card is first widened to a minimum width that fits the full title; only when the
   available width bound (for example the photo safe area) still cannot fit it is the
   title font reduced until the line fits, never wrapped, clipped or squashed. Later
-  split parts show only the message and a bottom page marker. Six swatches choose
-  **Dark** (default), **Light**, **Mint**, **Violet**, **Sunset** or **Ocean**, each
-  with matching header/message gradients, clipped rounded corners and readable
-  contrast. The chosen theme is remembered in `localStorage` (`gecret.storyTheme`)
-  with silent fallback.
+  split parts show only the message and a bottom page marker. Eight labelled swatches
+  choose **Dark** (default), **Light**, **Mint**, **Violet**, **Sunset**, **Ocean**,
+  **Rose** (deep pink header, soft pink message area) or **Gold** (amber header, warm
+  cream message area); each has matching header/message gradients, clipped rounded
+  corners, separate contrast-checked title, message and page-number colours, and
+  wraps as a neat 4-column grid on a 320px screen (one row of 8 when wide). The chosen
+  theme is remembered in `localStorage` (`gecret.storyTheme`) with silent fallback and
+  applies to single cards, split parts, background-photo exports, sharing and
+  downloads.
 - **Text and sizing**: message text is centre-aligned horizontally on every line,
   including wrapped lines, paragraphs, emoji and Malayalam, while preserving hard line
   breaks and blank lines. Short messages stay vertically balanced in the message area
@@ -740,8 +753,13 @@ boundaries/parts, Malayalam and 1000-char messages (`story-layout.test.js`); sto
 font loading/fallbacks and local
 OFL assets (`story-fonts.test.js`); split downloads/progress/cancellation
 (`story-download.test.js`); background-photo sizing/safe area/EXIF/downscale/errors and
-local-only invariants (`story-photo.test.js`); six story themes, contrast, storage
-fallback (`story-themes.test.js`); Worker base64/envelope/UTC-day/retention
+local-only invariants (`story-photo.test.js`); eight story themes (including Rose and
+Gold), title/message/page-number contrast, labelled swatches and 320px wrapping,
+saved choice and storage fallback (`story-themes.test.js`); single-column desktop inbox
+width/spacing, content-height cards, short-message typography, footer row, wrapping,
+two-pane share dialog, hover/focus states and Escape dismissal
+(`inbox-desktop.test.js`); Worker
+base64/envelope/UTC-day/retention
 (`worker.test.js`); and inbox auth uniform 401, owner isolation, pagination,
 server-set timestamps, migration 0002, failed-login HMAC limiting, setup validation,
 atomic invite consumption/expiry/handle rollback and atomic key reset

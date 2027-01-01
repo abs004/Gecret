@@ -41,6 +41,11 @@ const PAGE_LIMIT = 20;
 const MENU_ITEM_SELECTOR =
   '[role="menuitem"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
 const MESSAGE_CARD_TONES = ["mint", "sky", "violet", "amber"];
+const SHORT_MESSAGE_MAX_CHARS = 120;
+
+function isShortMessage(message) {
+  return message.status === "ok" && message.text.length <= SHORT_MESSAGE_MAX_CHARS;
+}
 
 // Story-card canvas code and dependencies stay out of the public/send bundle and
 // load only when an owner opens a story preview.
@@ -793,6 +798,17 @@ function Inbox({
   }, [resetPhase]);
 
   useEffect(() => {
+    if (resetPhase !== "warning") return;
+    function onKeyDown(event) {
+      if (event.key !== "Escape" || resetBusy) return;
+      event.preventDefault();
+      cancelReset();
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [resetPhase, resetBusy]);
+
+  useEffect(() => {
     if (!installUi.showInstructions) setInstallOpen(false);
   }, [installUi.showInstructions]);
 
@@ -1366,7 +1382,7 @@ function Inbox({
   const pushMessage = pushNotice || pushGuidance.message;
 
   return (
-    <Shell topAction={topAction}>
+    <Shell topAction={topAction} className="page-inbox">
       <section className="card inbox">
         <header className="inbox-head">
           <div className="inbox-identity">
@@ -1775,7 +1791,7 @@ function Inbox({
               <div className="message-list">
                 {messages.map((message, index) => (
                   <article
-                    className={`message-card tone-${MESSAGE_CARD_TONES[index % MESSAGE_CARD_TONES.length]}`}
+                    className={`message-card tone-${MESSAGE_CARD_TONES[index % MESSAGE_CARD_TONES.length]}${isShortMessage(message) ? " is-short" : ""}`}
                     key={message.id}
                   >
                     <div className="message-body">
